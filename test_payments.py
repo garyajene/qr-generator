@@ -1,4 +1,16 @@
+from flask import g
+import pytest
+
 import app
+
+
+@pytest.fixture
+def editor_page(monkeypatch):
+    monkeypatch.setattr(app, "_db_profile_owner_id", lambda _: 1)
+    monkeypatch.setattr(app, "_load_db_profile", lambda username: app.BUTTN_PROFILES["test"].copy() if username == "test" else None)
+    with app.app.test_request_context("/buttn/edit/test"):
+        g.account = {"id": 1, "role": "customer"}
+        return app.buttn_edit_profile("test")
 
 
 def test_payment_url_validation_accepts_only_safe_http_urls():
@@ -43,8 +55,8 @@ def test_public_profile_multiple_links_shows_only_configured_choices():
         app.BUTTN_PROFILES.pop("payment-test-multiple", None)
 
 
-def test_pay_color_editor_has_synchronized_hex_control_and_bright_default():
-    page = app.app.test_client().get("/buttn/edit/test").get_data(as_text=True)
+def test_pay_color_editor_has_synchronized_hex_control_and_bright_default(editor_page):
+    page = editor_page
 
     assert 'id="pay_button_color_input" type="color"' in page
     assert 'id="pay_button_hex_input" type="text" value="#00D900"' in page
@@ -54,7 +66,7 @@ def test_pay_color_editor_has_synchronized_hex_control_and_bright_default():
     assert 'renderLivePreview();' in page
 
 
-def test_public_and_live_preview_use_larger_pay_button_styles():
+def test_public_and_live_preview_use_larger_pay_button_styles(editor_page):
     profile = dict(app.BUTTN_PROFILES["test"])
     profile["payment_links"] = [
         {"service": "venmo", "service_name": "", "url": "https://venmo.com/u/example"}
@@ -62,7 +74,6 @@ def test_public_and_live_preview_use_larger_pay_button_styles():
     app.BUTTN_PROFILES["payment-style-test"] = profile
     try:
         public_page = app.app.test_client().get("/buttn/payment-style-test").get_data(as_text=True)
-        editor_page = app.app.test_client().get("/buttn/edit/test").get_data(as_text=True)
 
         for page in (public_page, editor_page):
             assert "padding:12px 20px" in page
@@ -72,7 +83,7 @@ def test_public_and_live_preview_use_larger_pay_button_styles():
         app.BUTTN_PROFILES.pop("payment-style-test", None)
 
 
-def test_public_and_live_preview_keep_contact_actions_equal_and_pay_larger():
+def test_public_and_live_preview_keep_contact_actions_equal_and_pay_larger(editor_page):
     profile = dict(app.BUTTN_PROFILES["test"])
     profile["phone"] = "+15551234567"
     profile["email"] = "hello@example.com"
@@ -82,7 +93,6 @@ def test_public_and_live_preview_keep_contact_actions_equal_and_pay_larger():
     app.BUTTN_PROFILES["compact-action-test"] = profile
     try:
         public_page = app.app.test_client().get("/buttn/compact-action-test").get_data(as_text=True)
-        editor_page = app.app.test_client().get("/buttn/edit/test").get_data(as_text=True)
 
         for page in (public_page, editor_page):
             assert 'class="action-btn" href="tel:' in page

@@ -1,0 +1,303 @@
+"""Security integration tests against an isolated PostgreSQL schema."""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+from io import BytesIO
+from unittest.mock import Mock
+
+from cryptography.fernet import Fernet
+import pyotp
+import pytest
+from sqlalchemy import create_engine, text
+from werkzeug.security import generate_password_hash
+
+import account_security
+import app as buttn
+import owner_admin
+
+
+PASSWORD = "fixture-only-password"
+
+
+@pytest.fixture
+def security_db(monkeypatch):
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL to a disposable PostgreSQL database")
+    schema = "security_test_" + secrets.token_hex(8)
+    database = create_engine(url)
+    with database.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    scoped = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    monkeypatch.setattr(buttn, "engine", scoped)
+    monkeypatch.setattr(buttn, "_db_initialized", False)
+    monkeypatch.setitem(buttn.app.config, "TESTING", True)
+    buttn.init_database()
+    try:
+        yield scoped
+    finally:
+        scoped.dispose()
+        with database.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        database.dispose()
+
+
+def add_user(db, email, *, verified=True, plan="trial"):
+    with db.begin() as conn:
+        return conn.execute(text("""
+            INSERT INTO users (email, password_hash, email_verified, account_type)
+            VALUES (:email, :password, :verified, :plan) RETURNING id
+        """), {"email": email, "password": generate_password_hash(PASSWORD),
+               "verified": verified, "plan": plan}).scalar_one()
+
+
+def csrf(client, path):
+    response = client.get(path)
+    return re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True))[1]
+
+
+def login(client, email, **extra):
+    return client.post("/login", data={"csrf_token": csrf(client, "/login"),
+                                       "email": email, "password": PASSWORD, **extra})
+
+
+def provision(db, monkeypatch, email):
+    owner_id = add_user(db, email, plan="free")
+    clock = int(time.time()) // 30 * 30
+    monkeypatch.setattr(account_security.time, "time", lambda: clock)
+    monkeypatch.setenv("OWNER_MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    secret = pyotp.random_base32()
+    monkeypatch.setattr(account_security.pyotp, "random_base32", lambda: secret)
+    monkeypatch.setattr(account_security, "getpass", lambda _: pyotp.TOTP(secret).at(clock))
+    runner = buttn.app.test_cli_runner()
+    result = runner.invoke(args=["provision-owner", "--email", email], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert runner.invoke(args=["provision-owner", "--email", email], input="y\n").exit_code != 0
+    return owner_id, pyotp.TOTP(secret), clock
+
+
+def test_public_and_private_route_boundaries(security_db):
+    client = buttn.app.test_client()
+    for path in ("/", "/login", "/register", "/forgot-password", "/resend-verification",
+                 "/buttn/test", "/test", "/buttn/contact/test"):
+        assert client.get(path).status_code == 200, path
+    for path in ("/verify-email", "/reset-password"):
+        assert client.get(path).status_code == 400
+    for path in ("/generate", "/generate-test", "/account", "/account/upgrade",
+                 "/buttn/edit/test", "/buttn/start/test", "/account/leads/test",
+                 "/account/leads/test/export", "/account/analytics/test", "/admin",
+                 "/db-status", "/api/check-url", "/api/spotlight-thumbnail",
+                 "/api/spotlight-thumbnail-image"):
+        response = client.get(path)
+        assert (response.status_code, response.location) == (303, "/login"), path
+    for path in ("/generate", "/account/delete", "/account/create-profile",
+                 "/admin/accounts/1/status", "/buttn/edit/test"):
+        assert client.post(path).location == "/login"
+    response = buttn.app.test_client().get("/login")
+    cookie = response.headers["Set-Cookie"]
+    assert cookie.startswith("__Host-buttn-session=")
+    assert all(flag in cookie for flag in ("Secure", "HttpOnly", "SameSite=Lax", "Path=/"))
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_customer_owns_only_their_profiles_and_account(security_db):
+    client = buttn.app.test_client()
+    unverified_id = add_user(security_db, "pending@example.com", verified=False)
+    customer_id = add_user(security_db, "customer@example.com")
+    other_id = add_user(security_db, "other@example.com")
+    with security_db.begin() as conn:
+        conn.execute(text("INSERT INTO profiles (username, name, user_id) VALUES ('other-qr', 'Private target', :id)"),
+                     {"id": other_id})
+    assert b"verify your email" in login(client, "pending@example.com").data
+    assert client.get("/generate").location == "/login"
+    assert login(client, "customer@example.com", role="owner", user_id=unverified_id).location == "/account"
+    token = csrf(client, "/account")
+    assert client.get("/generate").status_code == 200
+    assert client.get("/admin").status_code == 403
+    assert client.get("/generate-test").status_code == 403
+    assert client.post(f"/admin/accounts/{other_id}/status", data={"csrf_token": token}).status_code == 403
+    for path in ("/buttn/edit/other-qr", "/buttn/start/other-qr"):
+        assert client.get(path).status_code == 404
+        assert client.post(path, data={"csrf_token": token, "name": "changed"}).status_code == 404
+    for path in ("/account/leads/other-qr", "/account/leads/other-qr/export", "/account/analytics/other-qr"):
+        assert client.get(path).location == "/account"
+    assert client.get("/api/check-url?username=other-qr&current=other-qr").json["available"] is False
+
+    assert client.post("/account/create-profile", data={"username": "my-qr"}).status_code == 400
+    assert client.post("/generate", headers={"X-CSRF-Token": "wrong"}).status_code == 400
+    assert client.post("/generate", headers={"X-CSRF-Token": token}).status_code == 200
+    assert client.post("/logout").status_code == 400
+    setup = client.post("/buttn/start/test", data={"csrf_token": token, "bg_override": "#334455"})
+    assert b"Create your BUTTN profile" in setup.data
+    assert b'value="#334455"' in setup.data
+    created = client.post("/account/create-profile", data={
+        "csrf_token": token, "username": "my-qr", "profile_name": "My profile",
+        "bg_override": "#334455", "user_id": other_id,
+    })
+    assert created.location == "/buttn/edit/my-qr"
+    assert b"My profile" in client.get(created.location).data
+    client.post(created.location, data={"csrf_token": token, "name": "changed", "buttn_url": "other-qr"})
+    assert client.post("/account/delete", data={"csrf_token": token, "confirm_email": "other@example.com",
+                                                "user_id": other_id}).status_code == 200
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT user_id, header_bg_color FROM profiles WHERE username = 'my-qr'")).one() == (customer_id, "#334455")
+        assert conn.execute(text("SELECT name FROM profiles WHERE username = 'other-qr'")).scalar_one() == "Private target"
+        assert conn.execute(text("SELECT COUNT(*) FROM users")).scalar_one() == 3
+    assert b"Private target" in buttn.app.test_client().get("/other-qr").data
+    assert client.post("/logout", data={"csrf_token": token}).location == "/login"
+    assert client.get("/account").location == "/login"
+
+
+def test_owner_mfa_plan_admin_controls_and_auditing(security_db, monkeypatch):
+    monkeypatch.setattr(buttn, "STRIPE_SECRET_KEY", "sk_test_fixture")
+    customer_id = add_user(security_db, "subscriber@example.com", plan="pro")
+    owner_id, totp, clock = provision(security_db, monkeypatch, "master@example.com")
+    with security_db.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO profiles (username, user_id)
+            SELECT 'owner-profile-' || idx, :id FROM generate_series(1, 10) AS idx
+        """), {"id": owner_id})
+        conn.execute(text("INSERT INTO profiles (username, user_id) VALUES ('paid-profile', :id)"), {"id": customer_id})
+        conn.execute(text("""
+            INSERT INTO buttn_stripe_subscriptions VALUES ('sub_fixture', :id, 'cus_fixture', FALSE, 'active', TRUE, NOW())
+        """), {"id": customer_id})
+        conn.execute(text("UPDATE users SET trial_ends_at = NOW() - INTERVAL '1 day' WHERE id = :id"), {"id": owner_id})
+    customer = buttn.app.test_client()
+    assert login(customer, "subscriber@example.com").location == "/account"
+    cookie = customer.get_cookie(buttn.app.config["SESSION_COOKIE_NAME"]).value
+
+    owner = buttn.app.test_client()
+    assert login(owner, "master@example.com").location == "/owner-mfa"
+    assert owner.get("/admin").location == "/login"
+    assert owner.get("/generate").location == "/login"
+    assert owner.post("/owner-mfa", data={"code": totp.at(clock + 30)}).status_code == 400
+    token = csrf(owner, "/owner-mfa")
+    assert owner.post("/owner-mfa", data={"csrf_token": token, "code": totp.at(clock)}).status_code == 400
+    monkeypatch.setattr(account_security.time, "time", lambda: clock + 30)
+    assert owner.post("/owner-mfa", data={"csrf_token": token, "code": totp.at(clock + 30)}).location == "/account"
+    replay = buttn.app.test_client()
+    assert login(replay, "master@example.com").location == "/owner-mfa"
+    assert replay.post("/owner-mfa", data={"csrf_token": csrf(replay, "/owner-mfa"),
+                                           "code": totp.at(clock + 30)}).status_code == 400
+    assert replay.get("/admin").location == "/login"
+
+    dashboard = owner.get("/admin?q=paid-profile")
+    assert dashboard.status_code == 200
+    assert b"subscriber@example.com" in dashboard.data
+    assert b"master@example.com" not in dashboard.data
+    assert b"cus_fixture" not in dashboard.data
+    assert b"<dt>Paid</dt><dd>1</dd>" in dashboard.data
+    assert b"subscriber@example.com" in owner.get("/admin?q=SUBSCRIBER").data
+    assert b"No matching accounts" in owner.get("/admin?q=%25").data
+    assert b"BUTTN Pro" in owner.get("/account").data
+    assert b"Upgrade to Pro" not in owner.get("/account").data
+    assert owner.get("/generate-test").status_code == 200
+    token = csrf(owner, "/admin")
+    assert owner.post("/account/upgrade", data={"csrf_token": token}).location == "/account"
+    assert owner.post("/account/delete", data={"csrf_token": token, "confirm_email": "master@example.com"}).status_code == 403
+    response = owner.post("/account/create-profile", data={"csrf_token": token,
+                                                          "username": "owner-extra", "profile_name": "Extra"})
+    assert response.location == "/buttn/edit/owner-extra"
+    assert b"data-link-row=" in owner.get(response.location).data
+    data = {f"link{i}_label": f"Owner link {i}" for i in range(1, 21)}
+    data.update(csrf_token=token, name="Extra")
+    assert owner.post(response.location, data=data).location == "/owner-extra"
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM profile_links")).scalar_one() == 20
+
+    path = f"/admin/accounts/{customer_id}/status"
+    assert owner.post(path, data={"action": "suspend", "confirm": "suspend"}).status_code == 400
+    assert owner.post(path, data={"csrf_token": token, "action": "suspend"}).status_code == 400
+    assert owner.post(f"/admin/accounts/{owner_id}/status", data={
+        "csrf_token": token, "action": "suspend", "confirm": "suspend",
+    }).status_code == 404
+    for action in ("suspend", "reactivate"):
+        response = owner.post(path, data={"csrf_token": token, "action": action, "confirm": action})
+        assert response.location == f"/admin?status={action}"
+        assert owner.post(path, data={"csrf_token": token, "action": action, "confirm": action}).location == "/admin"
+        customer.set_cookie(buttn.app.config["SESSION_COOKIE_NAME"], cookie)
+        assert customer.get("/generate").location == "/login"
+        assert buttn.app.test_client().get("/paid-profile").status_code == 200
+        if action == "suspend":
+            assert login(customer, "subscriber@example.com").status_code == 403
+            assert customer.get("/api/check-url").location == "/login"
+    assert login(customer, "subscriber@example.com").location == "/account"
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT actor_id, target_id, action FROM admin_audit_log ORDER BY id")).all() == [
+            (owner_id, owner_id, "provision_owner"),
+            (owner_id, customer_id, "suspend"),
+            (owner_id, customer_id, "reactivate"),
+        ]
+        assert conn.execute(text("SELECT account_type FROM users WHERE id=:id"), {"id": customer_id}).scalar_one() == "pro"
+
+
+def test_turnstile_server_validation_and_role_injection(security_db, monkeypatch):
+    client = buttn.app.test_client()
+    monkeypatch.setattr(buttn, "TURNSTILE_SITE_KEY", "site-fixture")
+    monkeypatch.setattr(buttn, "TURNSTILE_SECRET_KEY", "server-fixture")
+    monkeypatch.setattr(buttn.auth_email, "send_for_user", lambda *_: True)
+    provider = Mock(side_effect=[BytesIO(b'{"success":"false"}'), TimeoutError(), BytesIO(b'{"success":true}')])
+    monkeypatch.setattr(buttn.urllib.request, "urlopen", provider)
+    form = {"csrf_token": csrf(client, "/register"), "email": "new@example.com", "password": PASSWORD,
+            "role": "owner", "email_verified": True}
+    assert b"security check" in client.post("/register", data=form).data
+    assert provider.call_count == 0
+    form["cf-turnstile-response"] = "submitted-token"
+    for _ in range(2):
+        assert b"security check" in client.post("/register", data=form).data
+    assert b"Account created" in client.post("/register", data=form).data
+    req = provider.call_args.args[0]
+    assert req.full_url == "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+    assert b"secret=server-fixture&response=submitted-token" in req.data
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT role, email_verified FROM users")).one() == ("customer", False)
+
+
+def test_webhook_still_checks_stripe_signature_without_csrf(monkeypatch):
+    monkeypatch.setattr(buttn, "STRIPE_WEBHOOK_SECRET", "whsec_fixture")
+    monkeypatch.setattr(buttn, "STRIPE_SECRET_KEY", "sk_test_fixture")
+    client = buttn.app.test_client()
+    body = json.dumps({"id": "evt_fixture", "type": "unhandled", "livemode": False, "data": {"object": {}}}).encode()
+    timestamp = str(int(time.time()))
+    digest = hmac.new(b"whsec_fixture", timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    header = {"Stripe-Signature": f"t={timestamp},v1={digest}"}
+    assert client.post("/stripe/webhook", data=body).status_code == 400
+    assert client.post("/stripe/webhook", data=body + b" ", headers=header).status_code == 400
+    assert client.post("/stripe/webhook", data=body, headers=header).status_code == 200
+
+
+def test_stripe_revenue_reads_actual_posted_transactions_and_paginates(monkeypatch):
+    def row(row_id, category, currency, amount, net):
+        return dict(id=row_id, reporting_category=category, currency=currency, amount=amount, net=net)
+
+    pages = [
+        {"data": [row("txn_1", "charge", "usd", 1500, 1410),
+                  row("txn_2", "payout", "usd", -3000, -3000)], "has_more": True},
+        {"data": [row("txn_3", "charge_refund", "usd", -500, -500),
+                  row("txn_4", "charge", "eur", 1000, 900)], "has_more": False},
+    ]
+    provider = Mock(side_effect=[BytesIO(json.dumps(page).encode()) for page in pages])
+    monkeypatch.setattr(owner_admin.urllib.request, "urlopen", provider)
+    assert owner_admin.stripe_revenue("sk_test_fixture", now=3_000_000) == {
+        "USD": {"gross": 1500, "refunds": -500, "net": 910},
+        "EUR": {"gross": 1000, "refunds": 0, "net": 900},
+    }
+    assert provider.call_args.args[0].full_url.endswith("starting_after=txn_2")
+    assert provider.call_args.args[0].get_header("Authorization") == "Bearer sk_test_fixture"
+
+
+def test_thumbnail_backend_does_not_fetch_unknown_hosts(monkeypatch):
+    fetch = Mock()
+    monkeypatch.setattr(buttn, "_fetch_text_url", fetch)
+    monkeypatch.setattr(buttn, "_fetch_json_url", fetch)
+    for url in ("https://example.com", "https://unknown.instagram.com",
+                "https://vimeo.com.example.com", "https://instagram.com:444"):
+        assert buttn._spotlight_thumbnail_url(url) == ""
+    assert buttn._spotlight_thumbnail_url("https://www.youtube.com/watch?v=sample") == (
+        "https://img.youtube.com/vi/sample/hqdefault.jpg"
+    )
+    fetch.assert_not_called()
