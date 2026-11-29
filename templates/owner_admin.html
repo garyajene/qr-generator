@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Owner Dashboard | BUTTN</title>
+<style>
+{{ nav_css }}
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px Arial, sans-serif; color: #111; background: #f3f5f7; }
+main { max-width: 1180px; margin: auto; padding: clamp(16px, 4vw, 44px); }
+h1 { margin: 0 0 20px; }
+h2 { margin: 0 0 14px; font-size: 21px; }
+section { margin: 20px 0; padding: clamp(14px, 3vw, 24px); background: #fff; border: 1px solid #dde1e7; border-radius: 18px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 10px; margin: 0; }
+.stats div { background: #fff; border: 1px solid #dde1e7; border-radius: 14px; padding: 14px; }
+.stats dd { margin: 6px 0 0; font-weight: 800; font-size: 28px; }
+.search, .pagination { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; align-items: center; }
+input[type=search] { padding: 10px; border: 1px solid #cfd5df; border-radius: 9px; width: min(100%, 320px); }
+.button, button { display: inline-block; background: #111; color: #fff; padding: 9px 12px; border-radius: 9px; border: 0; cursor: pointer; font: inherit; text-decoration: none; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: 10px; border-bottom: 1px solid #e7ebf0; vertical-align: top; overflow-wrap: anywhere; }
+th { color: #454b54; font-size: 14px; }
+.table-wrap { overflow-x: auto; }
+.manage summary { cursor: pointer; font-weight: 700; }
+.manage form { display: grid; gap: 8px; margin-top: 8px; }
+.manage label { font-size: 14px; }
+.muted { color: #535b66; font-size: 14px; }
+@media (max-width: 750px) {
+  .customers thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .customers tr { display: block; border-bottom: 1px solid #dde1e7; padding: 8px 0; }
+  .customers td { display: grid; grid-template-columns: minmax(84px, 28%) 1fr; gap: 10px; border: 0; padding: 5px 0; }
+  .customers td::before { content: attr(data-label); font-weight: 700; }
+}
+</style>
+</head>
+<body>
+{{ navigation }}
+<main>
+<h1>Owner dashboard</h1>
+{% if status %}<p role="status">Customer account {{ 'suspended' if status == 'suspend' else 'reactivated' }}.</p>{% endif %}
+<dl class="stats" aria-label="Account totals">
+{% for key, label in [('total','Registered'), ('verified','Verified'), ('unverified','Unverified'), ('active','Active'), ('suspended','Suspended'), ('free','Free'), ('trial','Trial'), ('paid','Paid')] %}
+<div><dt>{{ label }}</dt><dd>{{ stats[key] }}</dd></div>
+{% endfor %}
+</dl>
+<section>
+<h2>Stripe revenue</h2>
+<p class="muted">{% if stripe_mode == 'Unconfigured' %}Stripe is unconfigured.{% else %}{{ stripe_mode }} mode.{% endif %} Last 30 days of Stripe account payment activity, including refunds. Net includes Stripe fees for these transactions.</p>
+{% if revenue %}
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Currency</th><th scope="col">Gross payments</th><th scope="col">Refunds and reversals</th><th scope="col">Net</th></tr></thead>
+<tbody>
+{% for currency, totals in revenue.items() %}
+<tr><td>{{ currency }}</td><td>{{ '{:,}'.format(totals.gross) }}</td><td>{{ '{:,}'.format(totals.refunds) }}</td><td>{{ '{:,}'.format(totals.net) }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+<p class="muted">Amounts are in Stripe minor units for each currency.</p>
+{% elif revenue is not none %}
+<p>No payment activity in this period.</p>
+{% elif revenue_requested %}
+<p>Stripe revenue is unavailable.</p>
+{% endif %}
+<a class="button" href="{{ url_for('admin_dashboard', q=q, page=page, revenue=1) }}">{{ 'Refresh' if revenue_requested else 'Load' }} Stripe revenue</a>
+</section>
+<section>
+<h2>Customers</h2>
+<form action="{{ url_for('admin_dashboard') }}" method="get" class="search">
+<label for="search">Username or email</label>
+<input id="search" name="q" type="search" maxlength="254" value="{{ q }}">
+<button type="submit">Search</button>
+{% if q %}<a href="{{ url_for('admin_dashboard') }}">Clear</a>{% endif %}
+</form>
+{% if customers %}
+<div class="table-wrap"><table class="customers">
+<thead><tr><th scope="col">Account</th><th scope="col">Access</th><th scope="col">Registered</th><th scope="col">Plan / Stripe</th><th scope="col">Trial ends</th><th scope="col">Manage</th></tr></thead>
+<tbody>
+{% for customer in customers %}
+<tr>
+<td data-label="Account"><div>{{ customer.email }}<br><span class="muted">{{ customer.usernames or 'No profile' }} · ID {{ customer.id }}</span></div></td>
+<td data-label="Access"><div>{{ 'Suspended' if customer.suspended_at else ('Active' if customer.email_verified else 'Unverified') }}<br><span class="muted">{{ 'Verified' if customer.email_verified else 'Verification pending' }}</span></div></td>
+<td data-label="Registered">{{ customer.created_at.strftime('%Y-%m-%d') }}</td>
+<td data-label="Plan / Stripe"><div>{{ customer.plan }}<br><span class="muted">{{ customer.subscription_status or 'No synced subscription' }}</span></div></td>
+<td data-label="Trial ends">{{ customer.trial_ends_at.strftime('%Y-%m-%d') if customer.trial_ends_at else '—' }}</td>
+<td data-label="Manage">
+{% if customer.role == 'customer' %}
+{% set action = 'reactivate' if customer.suspended_at else 'suspend' %}
+<details class="manage">
+<summary>{{ action|capitalize }}</summary>
+<form method="post" action="{{ url_for('admin_account_status', user_id=customer.id) }}">
+{{ csrf }}
+<input type="hidden" name="action" value="{{ action }}">
+<label><input type="checkbox" name="confirm" value="{{ action }}" required> Confirm {{ 'reactivation' if customer.suspended_at else 'suspension' }}</label>
+<button type="submit">{{ action|capitalize }} account</button>
+</form>
+</details>
+{% else %}Master owner{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}<p>No matching accounts.</p>{% endif %}
+<nav class="pagination" aria-label="Customer pages">
+{% if page > 1 %}<a href="{{ url_for('admin_dashboard', q=q, page=page-1) }}">Previous</a>{% endif %}
+<span>Page {{ page }}</span>
+{% if has_more %}<a href="{{ url_for('admin_dashboard', q=q, page=page+1) }}">Next</a>{% endif %}
+</nav>
+</section>
+<section>
+<h2>Recent administrative activity</h2>
+{% if events %}
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Time (UTC)</th><th scope="col">Action</th><th scope="col">Actor ID</th><th scope="col">Account ID</th></tr></thead>
+<tbody>
+{% for event in events %}
+<tr><td>{{ event.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ event.action.replace('_', ' ')|capitalize }}</td><td>{{ event.actor_id }}</td><td>{{ event.target_id }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}<p>No administrative activity yet.</p>{% endif %}
+</section>
+</main>
+</body>
+</html>

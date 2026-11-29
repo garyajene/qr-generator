@@ -1,4 +1,4 @@
-from flask import Flask, request, redirect, session, Response
+from flask import Flask, abort, g, request, redirect, session, Response
 from io import BytesIO, StringIO
 import csv
 import base64
@@ -19,11 +19,25 @@ import urllib.request
 from sqlalchemy import create_engine, text
 from datetime import datetime, timezone
 from werkzeug.security import generate_password_hash, check_password_hash
+import account_security
 import auth_email
+import owner_admin
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
-app.secret_key = os.environ.get("SECRET_KEY", "buttn-dev-secret-change-later")
+app.secret_key = os.environ.get("SECRET_KEY", "").strip()
+if len(app.secret_key) < 32:
+    raise RuntimeError("Set SECRET_KEY to a cryptographically random value of at least 32 characters.")
+app.config.update(
+    SESSION_COOKIE_NAME="__Host-buttn-session",
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=8 * 60 * 60,
+    SESSION_REFRESH_EACH_REQUEST=False,
+    MAX_FORM_MEMORY_SIZE=3 * 1024 * 1024,
+    MAX_FORM_PARTS=5000,
+)
 
 
 BUTTN_LOGO_WHITE_FILE = "/static/buttn_logo_wht.png"
@@ -55,11 +69,11 @@ def verify_turnstile_response(token, remote_ip=None):
     Validate Cloudflare Turnstile on the server side.
     If keys are missing, fail closed for account creation.
     """
-    if not TURNSTILE_SECRET_KEY:
+    if not TURNSTILE_SITE_KEY or not TURNSTILE_SECRET_KEY:
         return False
 
     token = (token or "").strip()
-    if not token:
+    if not token or len(token) > 2048:
         return False
 
     payload = {
@@ -79,7 +93,7 @@ def verify_turnstile_response(token, remote_ip=None):
         )
         with urllib.request.urlopen(req, timeout=8) as resp:
             result = json.loads(resp.read().decode("utf-8"))
-        return bool(result.get("success"))
+        return isinstance(result, dict) and result.get("success") is True
     except Exception:
         return False
 
@@ -112,6 +126,7 @@ def init_database():
         return
 
     with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(542793100)"))
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS users (
                 id SERIAL PRIMARY KEY,
@@ -124,7 +139,9 @@ def init_database():
             )
         """))
 
+        # First requests can reach several Gunicorn workers concurrently.
         auth_email.migrate(conn)
+        account_security.migrate(conn)
 
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS profiles (
@@ -321,7 +338,7 @@ def ensure_database_ready():
     try:
         init_database()
     except Exception:
-        pass
+        app.logger.warning("Database initialization unavailable")
 
 
 ERROR_LEVEL = "h"
@@ -1777,7 +1794,7 @@ button {{
 
 <h1>QR Generator</h1>
 
-<form action="/generate" method="post" enctype="multipart/form-data">
+<form action="/generate" method="post" enctype="multipart/form-data">{auth_email.csrf_field()}
     <div class="label">QR Data</div>
     <input type="text" name="data" required placeholder="Enter QR Data" value="{safe_data_value}"><br><br>
 
@@ -2922,9 +2939,8 @@ def db_status():
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return "Database connected. BUTTN tables are ready."
-    except Exception as exc:
-        safe_error = html.escape(str(exc))
-        return f"Database connection error: {safe_error}", 500
+    except Exception:
+        return "Database connection failed.", 503
 
 
 
@@ -2934,11 +2950,13 @@ def db_status():
 # -----------------------------
 
 def _current_user_id():
-    return session.get("user_id")
+    user = getattr(g, "account", None)
+    return user["id"] if user else None
 
 
 def _current_user_email():
-    return session.get("user_email", "")
+    user = getattr(g, "account", None)
+    return user["email"] if user else ""
 
 
 def _app_nav_css():
@@ -2985,7 +3003,7 @@ def _app_nav_css():
     flex-wrap: wrap;
     align-items: center;
 }
-.buttn-admin-links a {
+.buttn-admin-links a, .buttn-admin-links .logout-btn {
     color: #fff;
     text-decoration: none;
     font-weight: 800;
@@ -2993,8 +3011,11 @@ def _app_nav_css():
     padding: 8px 10px;
     border-radius: 999px;
     background: rgba(255,255,255,0.10);
+    border: 0;
+    margin: 0;
+    cursor: pointer;
 }
-.buttn-admin-links a:hover {
+.buttn-admin-links a:hover, .buttn-admin-links .logout-btn:hover {
     background: rgba(255,255,255,0.20);
 }
 @media (max-width: 640px) {
@@ -3004,7 +3025,7 @@ def _app_nav_css():
     .buttn-admin-links {
         width: 100%;
     }
-    .buttn-admin-links a {
+    .buttn-admin-links a, .buttn-admin-links .logout-btn {
         flex: 1 1 auto;
         text-align: center;
     }
@@ -3013,7 +3034,7 @@ def _app_nav_css():
 
 
 def _app_nav_html(username=None):
-    user_id = session.get("user_id")
+    user_id = _current_user_id()
     if not user_id:
         return ""
 
@@ -3025,11 +3046,13 @@ def _app_nav_html(username=None):
 
     if username:
         owner_id = _db_profile_owner_id(username) if "_db_profile_owner_id" in globals() else None
-        if (not owner_id) or owner_id == user_id:
+        if owner_id == user_id:
             links.append(f'<a href="/buttn/edit/{html.escape(username)}">Edit Profile</a>')
             links.append(f'<a href="/{html.escape(username)}">View Profile</a>')
 
-    links.append('<a href="/logout">Log Out</a>')
+    if account_security.is_owner():
+        links.append('<a href="/admin">Admin</a>')
+    links.append(_logout_form())
 
     return f"""
 <div class="buttn-admin-nav">
@@ -3039,6 +3062,13 @@ def _app_nav_html(username=None):
   </div>
 </div>
 """
+
+
+def _logout_form():
+    return (
+        '<form method="post" action="/logout" style="display:inline">'
+        f'{auth_email.csrf_field()}<button type="submit" class="logout-btn">Log Out</button></form>'
+    )
 
 
 def _auth_page(title, message="", form_html=None):
@@ -3113,7 +3143,8 @@ def _dashboard_page(message="", url_message=""):
 
     profile_count = len(rows)
     profile_limit = MAX_ACCOUNT_PROFILES
-    profile_count_text = f"Profiles: {profile_count} / {profile_limit}"
+    owner = account_security.is_owner()
+    profile_count_text = f"Profiles: {profile_count}" if owner else f"Profiles: {profile_count} / {profile_limit}"
     plan_status = _current_user_plan_status() if "_current_user_plan_status" in globals() else {"account_type": "free", "trial_days_remaining": 0, "trial_message": ""}
     account_type = plan_status.get("account_type", "free")
     if account_type == "pro":
@@ -3122,7 +3153,10 @@ def _dashboard_page(message="", url_message=""):
         plan_label = "Pro Trial"
     else:
         plan_label = "Free"
-    upgrade_html = "" if account_type == "pro" else '<a class="upgrade-btn" href="/account/upgrade">Upgrade to Pro</a>'
+    upgrade_html = "" if account_type == "pro" else (
+        '<form method="post" action="/account/upgrade">'
+        f'{auth_email.csrf_field()}<button class="upgrade-btn" type="submit">Upgrade to Pro</button></form>'
+    )
     trial_message = plan_status.get("trial_message", "")
     trial_banner_html = f'<div class="trial-banner">{html.escape(trial_message)}</div>' if trial_message else ""
     is_first_profile = profile_count == 0
@@ -3172,7 +3206,7 @@ def _dashboard_page(message="", url_message=""):
                 <button type="button" id="close_create_profile_modal" class="modal-close">×</button>
                 <h2>{modal_title}</h2>
                 <p class="muted">{modal_intro}</p>
-                <form method="post" action="/account/create-profile">
+                <form method="post" action="/account/create-profile">{auth_email.csrf_field()}
                     <label>Profile Name</label>
                     <input type="text" name="profile_name" placeholder="Dope Tees" required>
                     <label>BUTTN URL</label>
@@ -3185,7 +3219,7 @@ def _dashboard_page(message="", url_message=""):
             </div>
         </div>
     """
-    if profile_count >= profile_limit:
+    if not owner and profile_count >= profile_limit:
         create_form_html = '<div class="limit-message">You have reached the 10 profile limit for this account.</div>'
 
     return f"""
@@ -3232,12 +3266,12 @@ input {{ width:100%; box-sizing:border-box; padding:12px; border:1px solid #cfd5
     .profile-actions {{ justify-content:flex-start; }}
 }}
 </style></head><body>{_app_nav_html()}<div class="wrap">
-  <div class="card"><h1>My BUTTN Account</h1><div class="muted">Signed in as {safe_email}</div><div class="account-stats">Plan: {plan_label} &nbsp; • &nbsp; {profile_count_text}</div>{trial_banner_html}{message_html}<a href="/logout">Log out</a>{upgrade_html}</div>
+  <div class="card"><h1>My BUTTN Account</h1><div class="muted">Signed in as {safe_email}</div><div class="account-stats">Plan: {plan_label} &nbsp; • &nbsp; {profile_count_text}</div>{trial_banner_html}{message_html}{_logout_form()}{upgrade_html}</div>
   <div class="card">
     <div class="profile-card-head"><h2>My Profiles</h2>{create_form_html}</div>
     {profile_rows}
   </div>
-  <div class="account-danger-footer">
+  <div class="account-danger-footer" {"hidden" if owner else ""}>
     <button type="button" id="open_delete_account_modal" class="delete-account-link">Delete Account</button>
   </div>
   <div id="delete_account_modal" class="modal-overlay">
@@ -3245,7 +3279,7 @@ input {{ width:100%; box-sizing:border-box; padding:12px; border:1px solid #cfd5
         <button type="button" id="close_delete_account_modal" class="modal-close">×</button>
         <h2 class="danger-title">Delete Account</h2>
         <p class="danger-text">This permanently deletes this account, all profiles, links, analytics, and leads. Type your email to confirm.</p>
-        <form method="post" action="/account/delete" onsubmit="return confirm('Delete this BUTTN account permanently? This cannot be undone.');">
+        <form method="post" action="/account/delete" onsubmit="return confirm('Delete this BUTTN account permanently? This cannot be undone.');">{auth_email.csrf_field()}
             <label>Confirm Email</label>
             <input type="email" name="confirm_email" placeholder="{safe_email}" required>
             <button type="submit" class="delete-account-btn">Delete Account Permanently</button>
@@ -3328,12 +3362,12 @@ def register():
         email = (request.form.get("email") or "").strip().lower()
         password = request.form.get("password") or ""
         turnstile_token = request.form.get("cf-turnstile-response") or ""
-        if not verify_turnstile_response(turnstile_token, request.headers.get("CF-Connecting-IP") or request.remote_addr):
+        if not verify_turnstile_response(turnstile_token, request.remote_addr):
             return _auth_page("Create Account", "Please complete the security check.")
         if not email or not password:
             return _auth_page("Create Account", "Email and password are required.")
-        if len(password) < 6:
-            return _auth_page("Create Account", "Password must be at least 6 characters.")
+        if not 6 <= len(password) <= 1024:
+            return _auth_page("Create Account", "Password must be between 6 and 1024 characters.")
         try:
             init_database()
             if len(email) > 254 or "@" not in email:
@@ -3371,16 +3405,24 @@ def login():
     if request.method == "POST":
         email = (request.form.get("email") or "").strip().lower()
         password = request.form.get("password") or ""
+        if len(email) > 254 or len(password) > 1024:
+            return _auth_page("Log In", "Email or password is incorrect.")
         try:
             init_database()
             with engine.connect() as conn:
-                user = conn.execute(text("SELECT id, email, password_hash, email_verified FROM users WHERE email = :email"), {"email": email}).mappings().first()
+                user = conn.execute(text(
+                    f"SELECT {account_security.USER_FIELDS} FROM users WHERE email = :email"
+                ), {"email": email}).mappings().first()
             if user and check_password_hash(user["password_hash"], password):
                 if not user["email_verified"]:
                     return _auth_page("Log In", "Please verify your email before logging in. Use Resend verification email if needed.")
-                session.clear()
-                session["user_id"] = user["id"]
-                session["user_email"] = user["email"]
+                if user["suspended_at"]:
+                    session.clear()
+                    return _auth_page("Log In", "This account is suspended."), 403
+                if user["role"] == "owner":
+                    account_security.start_owner_challenge(user)
+                    return redirect("/owner-mfa", code=303)
+                account_security.sign_in(user)
                 return redirect("/account")
         except Exception:
             pass
@@ -3388,7 +3430,7 @@ def login():
     return _auth_page("Log In")
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
     return redirect("/login")
@@ -3401,6 +3443,8 @@ def account_dashboard():
 
 @app.route("/account/delete", methods=["POST"])
 def account_delete():
+    if account_security.is_owner():
+        abort(403)
     user_id = _current_user_id()
     user_email = (_current_user_email() or "").strip().lower()
     if not user_id:
@@ -3416,7 +3460,11 @@ def account_delete():
     try:
         init_database()
         with engine.begin() as conn:
-            conn.execute(text("DELETE FROM users WHERE id = :user_id"), {"user_id": user_id})
+            deleted = conn.execute(text("""
+                DELETE FROM users WHERE id = :user_id AND role = 'customer' AND suspended_at IS NULL
+            """), {"user_id": user_id})
+            if deleted.rowcount != 1:
+                return redirect("/account", code=303)
         session.clear()
         return _auth_page("Create Account", "Your BUTTN account has been deleted.")
     except Exception:
@@ -3454,6 +3502,9 @@ def _current_user_plan_status():
         "trial_days_remaining": 0,
         "trial_message": "",
     }
+
+    if account_security.is_owner():
+        return {**status, "account_type": "pro"}
 
     if engine is None or not user_id:
         return status
@@ -3585,11 +3636,16 @@ def _create_stripe_checkout_session(user_id, user_email):
         return None, "Stripe checkout could not be created: " + str(exc)
 
 
-@app.route("/account/upgrade")
+@app.route("/account/upgrade", methods=["GET", "POST"])
 def account_upgrade():
+    if request.method in {"GET", "HEAD"}:
+        return redirect("/account", code=303)
     user_id = _current_user_id()
     if not user_id:
         return redirect("/login")
+
+    if account_security.is_owner():
+        return redirect("/account", code=303)
 
     checkout_url, error = _create_stripe_checkout_session(user_id, _current_user_email())
     if not checkout_url:
@@ -3962,12 +4018,18 @@ def _activate_verified_checkout(user_id, session_id):
         return False
 
 
-@app.route("/account/billing/success")
+@app.route("/account/billing/success", methods=["GET", "POST"])
 def account_billing_success():
     user_id = _current_user_id()
     if not user_id:
         return redirect("/login")
     session_id = request.args.get("session_id", "")
+    if request.method in {"GET", "HEAD"}:
+        return _auth_page(
+            "Confirm payment",
+            "Confirm your checkout to refresh your BUTTN Pro status.",
+            form_html='<button type="submit">Confirm payment</button>',
+        )
     if not _verify_stripe_checkout_session(user_id, session_id):
         return _dashboard_page(message="We could not confirm a paid BUTTN Pro subscription for this account. If you have paid, try refreshing this page or contact support. Do not pay again.")
     if not _activate_verified_checkout(user_id, session_id):
@@ -4024,6 +4086,7 @@ def _db_profile_account_type(username):
             row = conn.execute(text("""
                 SELECT
                     users.id AS user_id,
+                    users.role,
                     COALESCE(users.account_type, 'free') AS account_type,
                     users.trial_ends_at AS trial_ends_at
                 FROM profiles
@@ -4034,6 +4097,8 @@ def _db_profile_account_type(username):
             if not row:
                 return "free"
 
+            if row["role"] == "owner":
+                return "pro"
             account_type = _normalize_account_type(row.get("account_type"))
             if account_type == "trial" and row.get("trial_ends_at") is not None:
                 expired = conn.execute(text("SELECT (:trial_ends_at <= NOW())"), {"trial_ends_at": row.get("trial_ends_at")}).scalar()
@@ -4091,7 +4156,7 @@ def _load_db_profile(username):
         return None
 
 
-def _save_db_profile(username, profile, user_id):
+def _save_db_profile(username, profile, user_id, *, create_only=False):
     if engine is None or not user_id:
         return False
     username = _normalize_buttn_url(username)
@@ -4109,10 +4174,15 @@ def _save_db_profile(username, profile, user_id):
         save_data["spotlight_open_behavior"] = _normalize_spotlight_open_behavior(save_data.get("spotlight_open_behavior"))
         save_data["spotlight_media_shape"] = _normalize_spotlight_media_shape(save_data.get("spotlight_media_shape"))
         with engine.begin() as conn:
-            existing = conn.execute(text("SELECT id, user_id FROM profiles WHERE username = :username"), {"username": username}).mappings().first()
-            if existing and existing["user_id"] != user_id:
+            owner = conn.execute(text("""
+                SELECT role FROM users WHERE id = :id AND email_verified AND suspended_at IS NULL FOR UPDATE
+            """), {"id": user_id}).scalar()
+            if owner is None:
                 return False
-            if not existing:
+            existing = conn.execute(text("SELECT id, user_id FROM profiles WHERE username = :username"), {"username": username}).mappings().first()
+            if existing and (create_only or existing["user_id"] != user_id):
+                return False
+            if not existing and owner != "owner":
                 profile_count = conn.execute(text("SELECT COUNT(*) FROM profiles WHERE user_id = :user_id"), {"user_id": user_id}).scalar() or 0
                 if int(profile_count) >= MAX_ACCOUNT_PROFILES:
                     return False
@@ -4159,6 +4229,8 @@ def api_check_url():
     current = _normalize_buttn_url(request.args.get("current") or "")
     if not username:
         return json.dumps({"available": False, "username": username, "message": "Enter a URL."}), 200, {"Content-Type": "application/json"}
+    if current and _db_profile_owner_id(current) != _current_user_id():
+        current = ""
     taken = _is_buttn_url_taken(username, current_username=current or None)
     return json.dumps({"available": not taken, "username": username, "message": "Available" if not taken else "Already taken"}), 200, {"Content-Type": "application/json"}
 
@@ -4178,7 +4250,7 @@ def account_create_profile():
         return _dashboard_page(url_message="Please enter a valid BUTTN URL.")
     if _is_buttn_url_taken(username):
         return _dashboard_page(url_message="That BUTTN URL is already taken.")
-    if _user_profile_count(user_id) >= MAX_ACCOUNT_PROFILES:
+    if not account_security.is_owner() and _user_profile_count(user_id) >= MAX_ACCOUNT_PROFILES:
         return _dashboard_page(url_message="You have reached the 10 profile limit for this account.")
 
     profile = BUTTN_PROFILES["test"].copy()
@@ -4198,8 +4270,10 @@ def account_create_profile():
     profile["spotlight_autoplay"] = False
     profile["spotlight_open_behavior"] = "new_tab"
     profile["spotlight_media_shape"] = "vertical"
-    _save_db_profile(username, profile, user_id)
-    return redirect(f"/buttn/edit/{username}")
+    _apply_qr_setup_artwork(profile)
+    if not _save_db_profile(username, profile, user_id, create_only=True):
+        return _dashboard_page(url_message="Profile could not be created. Try another BUTTN URL.")
+    return redirect(f"/buttn/edit/{username}", code=303)
 
 def render_generate_test_page(
     diagnostic_results=None,
@@ -4263,7 +4337,7 @@ button {{ margin-top: 16px; padding: 10px 18px; font-size: 16px; cursor: pointer
 <h1>QR Diagnostic Test Lab</h1>
 <div class="dev-warning"><strong>Developer-only page.</strong> This route is isolated from <code>/generate</code>; it does not save data, change production routes, or replace the customer QR workflow.</div>
 
-<form action="/generate-test" method="post" enctype="multipart/form-data">
+<form action="/generate-test" method="post" enctype="multipart/form-data">{auth_email.csrf_field()}
     <div class="label">QR Data</div>
     <input type="text" name="data" required placeholder="Enter QR Data" value="{safe_data_value}"><br><br>
 
@@ -4703,7 +4777,9 @@ def _icon_select_html(name, selected_icon):
 
 RESERVED_BUTTN_URLS = {
     "admin", "login", "signup", "support", "help",
-    "api", "settings", "dashboard"
+    "api", "settings", "dashboard", "owner-mfa", "generate", "generate-test", "db-status",
+    "register", "logout", "account", "verify-email", "resend-verification",
+    "forgot-password", "reset-password", "static", "stripe", "buttn"
 }
 
 
@@ -4729,7 +4805,7 @@ def _is_buttn_url_taken(url_value, current_username=None):
     if not normalized:
         return False
 
-    if normalized in RESERVED_BUTTN_URLS:
+    if normalized in RESERVED_BUTTN_URLS and normalized != current_username:
         return True
 
     if normalized in BUTTN_PROFILES and normalized != current_username:
@@ -4922,6 +4998,14 @@ def _spotlight_youtube_video_id(url):
     return ""
 
 
+class _NoThumbnailRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_thumbnail_http = urllib.request.build_opener(_NoThumbnailRedirect())
+
+
 def _fetch_json_url(url, timeout=7):
     try:
         req = urllib.request.Request(
@@ -4931,7 +5015,7 @@ def _fetch_json_url(url, timeout=7):
                 "Accept": "application/json,text/html,*/*",
             },
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _thumbnail_http.open(req, timeout=timeout) as resp:
             raw = resp.read(700000)
         return json.loads(raw.decode("utf-8", errors="ignore"))
     except Exception:
@@ -4947,7 +5031,7 @@ def _fetch_text_url(url, timeout=7):
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             },
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _thumbnail_http.open(req, timeout=timeout) as resp:
             raw = resp.read(900000)
         return raw.decode("utf-8", errors="ignore")
     except Exception:
@@ -4996,44 +5080,45 @@ def _spotlight_thumbnail_url(value):
 
     try:
         parsed = urllib.parse.urlparse(url)
-        host = (parsed.netloc or "").lower().replace("www.", "")
+        if parsed.scheme != "https" or parsed.port not in (None, 443):
+            return ""
+        host = (parsed.hostname or "").removeprefix("www.")
 
-        youtube_id = _spotlight_youtube_video_id(url)
+        youtube_id = _spotlight_youtube_video_id(url) if host in {"youtube.com", "youtu.be", "m.youtube.com"} else ""
         if youtube_id:
             return "https://img.youtube.com/vi/" + urllib.parse.quote(youtube_id, safe="") + "/hqdefault.jpg"
 
-        if "vimeo.com" in host:
+        if host == "vimeo.com":
             data = _fetch_json_url("https://vimeo.com/api/oembed.json?url=" + urllib.parse.quote(url, safe=""))
-            thumb = (data or {}).get("thumbnail_url") or ""
+            thumb = _safe_url((data or {}).get("thumbnail_url") or "")
             if thumb:
                 return thumb
 
-        if "tiktok.com" in host:
+        if host == "tiktok.com":
             data = _fetch_json_url("https://www.tiktok.com/oembed?url=" + urllib.parse.quote(url, safe=""))
-            thumb = (data or {}).get("thumbnail_url") or ""
+            thumb = _safe_url((data or {}).get("thumbnail_url") or "")
             if thumb:
                 return thumb
 
-        if "instagram.com" in host:
+        if host == "instagram.com":
             page = _fetch_text_url(url)
-            thumb = _extract_meta_image(page, url)
+            thumb = _safe_url(_extract_meta_image(page, url))
             if thumb:
                 return thumb
 
-        if "facebook.com" in host or "fb.watch" in host:
+        if host in {"facebook.com", "m.facebook.com", "fb.watch"}:
             page = _fetch_text_url(url)
-            thumb = _extract_meta_image(page, url)
+            thumb = _safe_url(_extract_meta_image(page, url))
             if thumb:
                 return thumb
 
-        if "loom.com" in host:
+        if host == "loom.com":
             data = _fetch_json_url("https://www.loom.com/v1/oembed?url=" + urllib.parse.quote(url, safe=""))
-            thumb = (data or {}).get("thumbnail_url") or ""
+            thumb = _safe_url((data or {}).get("thumbnail_url") or "")
             if thumb:
                 return thumb
 
-        page = _fetch_text_url(url)
-        return _extract_meta_image(page, url)
+        return ""
     except Exception:
         return ""
 
@@ -5558,39 +5643,48 @@ function copyText(value) {{
 """
 
 
-@app.route("/buttn/start/<username>", methods=["GET", "POST"])
-def buttn_start_from_qr(username):
-    username = (username or "test").strip().lower().replace(" ", "-") or "test"
-
-    # This is a handoff endpoint, not a destination page. If a browser revisits,
-    # refreshes, bookmarks, or opens it with GET, send the customer safely to
-    # the editor instead of exposing a 405 Method Not Allowed page.
-    if request.method == "GET":
-        return redirect(f"/buttn/edit/{username}", code=303)
-
-    profile = BUTTN_PROFILES.get(username)
-    if profile is None:
-        profile = BUTTN_PROFILES["test"].copy()
-        profile["links"] = [item.copy() for item in BUTTN_PROFILES["test"].get("links", [])]
-
-    # Carry the uploaded QR artwork/logo forward into the BUTTN profile.
+def _apply_qr_setup_artwork(profile):
     logo_img = fetch_uploaded_image(request.files.get("artfile"))
     if logo_img is None:
         logo_img = fetch_image_from_hidden_b64((request.form.get("art_data") or "").strip())
-
     if logo_img is not None:
         logo_img.thumbnail((600, 600), Image.LANCZOS)
         profile["logo_b64"] = image_to_base64(logo_img)
-
-    bg_override = (request.form.get("bg_override") or "").strip()
-    parsed_bg = parse_hex_color(bg_override)
+    parsed_bg = parse_hex_color(request.form.get("bg_override"))
     if parsed_bg is not None:
         profile["header_bg_color"] = rgb_to_hex(parsed_bg)
 
-    BUTTN_PROFILES[username] = profile
-    # Explicit POST-Redirect-GET: after the setup handoff, the browser should
-    # always land on a normal editor URL that can be refreshed or reopened.
-    return redirect(f"/buttn/edit/{username}", code=303)
+
+@app.route("/buttn/start/<username>", methods=["GET", "POST"])
+def buttn_start_from_qr(username):
+    user_id = _current_user_id()
+    username = _normalize_buttn_url(username)
+    if username != "test":
+        if _db_profile_owner_id(username) != user_id:
+            abort(404)
+        if request.method == "POST":
+            profile = _load_db_profile(username)
+            if profile is None:
+                abort(404)
+            _apply_qr_setup_artwork(profile)
+            if not _save_db_profile(username, profile, user_id):
+                abort(409)
+        return redirect(f"/buttn/edit/{username}", code=303)
+
+    if request.method in {"GET", "HEAD"}:
+        return redirect("/account", code=303)
+
+    draft = {}
+    _apply_qr_setup_artwork(draft)
+    return _auth_page("Create your BUTTN profile", form_html=f"""
+        <div><label for="setup_name">Profile name</label>
+        <input id="setup_name" name="profile_name" required>
+        <label for="setup_username">BUTTN URL</label>
+        <input id="setup_username" name="username" required>
+        <input type="hidden" name="art_data" value="{draft.get('logo_b64', '')}">
+        <input type="hidden" name="bg_override" value="{draft.get('header_bg_color', '')}">
+        <button type="submit" formaction="/account/create-profile" formenctype="multipart/form-data">Create profile</button></div>
+    """)
 
 
 @app.route("/buttn/<username>")
@@ -5709,7 +5803,7 @@ def buttn_public_profile(username):
                 spotlight_behavior = _normalize_spotlight_open_behavior(profile.get("spotlight_open_behavior"))
                 spotlight_autoplay = bool(profile.get("spotlight_autoplay"))
                 spotlight_image_html = ""
-                spotlight_auto_thumb = _spotlight_thumbnail_url(safe_spotlight_url) if safe_spotlight_url else ""
+                spotlight_auto_thumb = _spotlight_thumbnail_url(safe_spotlight_url) if safe_spotlight_url and not spotlight_image_b64 else ""
                 play_html = '<div class="spotlight-play">▶</div>' if profile.get("spotlight_show_play") else ""
 
                 if spotlight_image_b64:
@@ -5769,7 +5863,7 @@ def buttn_public_profile(username):
             lead_capture_html = f"""
             <div class="lead-capture-card">
               <h2>{lead_headline}</h2>
-              <form method="post" action="/buttn/lead/{html.escape(_normalize_buttn_url(username))}">
+              <form method="post" action="/buttn/lead/{html.escape(_normalize_buttn_url(username))}">{auth_email.csrf_field()}
                 <input type="text" name="lead_name" placeholder="Your name">
                 <input type="email" name="lead_email" placeholder="Your email" required>
                 <input type="tel" name="lead_phone" placeholder="Phone (optional)">
@@ -6051,19 +6145,13 @@ def buttn_test_alias():
 @app.route("/buttn/edit/<username>", methods=["GET", "POST"])
 def buttn_edit_profile(username):
     username = _normalize_buttn_url(username or "test") or "test"
-    user_id = _current_user_id() if "_current_user_id" in globals() else None
-    db_owner_id = _db_profile_owner_id(username) if "_db_profile_owner_id" in globals() else None
-
-    if db_owner_id and db_owner_id != user_id:
-        return redirect("/login")
-
-    profile = _load_db_profile(username) if "_load_db_profile" in globals() else None
+    user_id = _current_user_id()
+    if _db_profile_owner_id(username) != user_id:
+        abort(404)
+    profile = _load_db_profile(username)
     if profile is None:
-        profile = BUTTN_PROFILES.get(username)
-    if profile is None:
-        profile = BUTTN_PROFILES["test"].copy()
-        profile["links"] = [item.copy() for item in BUTTN_PROFILES["test"].get("links", [])]
-        profile["buttn_url"] = username
+        abort(404)
+    owner = account_security.is_owner()
 
     if request.method == "POST":
         requested_url = _normalize_buttn_url(request.form.get("buttn_url") or username) or "test"
@@ -6120,7 +6208,13 @@ def buttn_edit_profile(username):
             profile["spotlight_image_b64"] = image_to_base64(spotlight_img)
 
         links = []
-        for i in range(1, MAX_PROFILE_LINKS + 1):
+        link_indices = range(1, MAX_PROFILE_LINKS + 1)
+        if owner:
+            link_indices = sorted({
+                int(match[1]) for key in request.form
+                if (match := re.fullmatch(r"link([1-9][0-9]{0,8})_(?:label|url|icon)", key))
+            })
+        for i in link_indices:
             label_value = (request.form.get(f"link{i}_label") or "").strip()
             url_value = (request.form.get(f"link{i}_url") or "").strip()
             icon_value = _normalize_link_icon(request.form.get(f"link{i}_icon") or _guess_icon_from_label(label_value))
@@ -6143,12 +6237,8 @@ def buttn_edit_profile(username):
         profile["payment_links"] = payment_links
         profile["buttn_url"] = requested_url
 
-        if user_id:
-            saved = _save_db_profile(requested_url, profile, user_id)
-            if not saved:
-                return _dashboard_page("Profile could not be saved. That URL may already be taken.")
-        else:
-            BUTTN_PROFILES[requested_url] = profile
+        if not _save_db_profile(requested_url, profile, user_id, create_only=requested_url != username):
+            return _dashboard_page("Profile could not be saved. That URL may already be taken.")
 
         return redirect(f"/{requested_url}")
 
@@ -6157,8 +6247,9 @@ def buttn_edit_profile(username):
 
     link_inputs = ""
     existing_links = profile.get("links", [])
-    visible_count = max(5, min(MAX_PROFILE_LINKS, len(existing_links) if existing_links else 5))
-    for i in range(1, MAX_PROFILE_LINKS + 1):
+    row_count = max(5, len(existing_links)) if owner else MAX_PROFILE_LINKS
+    visible_count = max(5, min(row_count, len(existing_links)))
+    for i in range(1, row_count + 1):
         item = existing_links[i - 1] if i - 1 < len(existing_links) else {"icon": "custom", "label": "", "url": ""}
         label_value = item.get("label", "")
         url_value = item.get("url", "")
@@ -6274,7 +6365,7 @@ body[data-plan-preview="free"] .free-preview-note {{ display:block; }}
     </div>
   </div>
   <div class="builder-grid">
-    <form method="post" enctype="multipart/form-data">
+    <form method="post" enctype="multipart/form-data">{auth_email.csrf_field()}
       <div class="panel">
         <h2>Profile Identity</h2>
         <div class="field"><label>BUTTN URL</label><input id="buttn_url_input" type="text" name="buttn_url" value="{val('buttn_url', username)}"><div class="small-help">Example: /tshirt-help-desk</div></div>
@@ -6292,7 +6383,7 @@ body[data-plan-preview="free"] .free-preview-note {{ display:block; }}
       </div>
       <div class="panel">
         <h2>Links</h2>
-        <div class="small-help" style="margin-bottom:12px;">Choose an icon, then customize the button text and URL. You can add up to 15 links.</div>
+        <div class="small-help" style="margin-bottom:12px;">Choose an icon, then customize the button text and URL. {"" if owner else "You can add up to 15 links."}</div>
         <div id="links_editor">
           {link_inputs}
         </div>
@@ -6776,14 +6867,14 @@ const spotlightOpenBehaviorInput = getEl("spotlight_open_behavior_input");
 if (spotlightOpenBehaviorInput) {{
     spotlightOpenBehaviorInput.addEventListener("change", renderLivePreview);
 }}
-function wireLinkEditorEvents() {{
-    document.querySelectorAll(".live-link-label, .live-link-url").forEach(function(el) {{
+function wireLinkEditorEvents(container) {{
+    container.querySelectorAll(".live-link-label, .live-link-url").forEach(function(el) {{
         el.addEventListener("input", renderLivePreview);
     }});
-    document.querySelectorAll(".live-link-icon").forEach(function(el) {{
+    container.querySelectorAll(".live-link-icon").forEach(function(el) {{
         el.addEventListener("change", renderLivePreview);
     }});
-    document.querySelectorAll(".remove-link-btn").forEach(function(btn) {{
+    container.querySelectorAll(".remove-link-btn").forEach(function(btn) {{
         btn.addEventListener("click", function() {{
             const rowNum = btn.getAttribute("data-remove-link");
             const row = document.querySelector(`[data-link-row="${{rowNum}}"]`);
@@ -6795,18 +6886,39 @@ function wireLinkEditorEvents() {{
             if (url) url.value = "";
             if (icon) icon.value = "custom";
             if (parseInt(rowNum || "1", 10) > 5) row.classList.add("hidden-link-row");
+            if (addLinkBtn) addLinkBtn.style.display = "";
             renderLivePreview();
         }});
     }});
 }}
-wireLinkEditorEvents();
+wireLinkEditorEvents(document);
 
 const addLinkBtn = getEl("add_link_btn");
 if (addLinkBtn) {{
     addLinkBtn.addEventListener("click", function() {{
         const hiddenRows = Array.from(document.querySelectorAll(".link-edit-row.hidden-link-row"));
         if (hiddenRows.length) {{ hiddenRows[0].classList.remove("hidden-link-row"); }}
-        if (document.querySelectorAll(".link-edit-row.hidden-link-row").length === 0) {{ addLinkBtn.style.display = "none"; }}
+        if ({str(owner).lower()} && !hiddenRows.length) {{
+            const rows = document.querySelectorAll(".link-edit-row");
+            const last = rows[rows.length - 1];
+            const next = Number(last.dataset.linkRow) + 1;
+            const row = last.cloneNode(true);
+            row.dataset.linkRow = next;
+            row.querySelectorAll("[name]").forEach(el => {{
+                el.name = el.name.replace(/^link[0-9]+_/, "link" + next + "_");
+                el.value = el.tagName === "SELECT" ? "custom" : "";
+            }});
+            row.querySelector(".live-link-label").dataset.linkIndex = next;
+            row.querySelector(".live-link-url").dataset.linkIndex = next;
+            row.querySelector(".live-link-label").placeholder = "Button text " + next;
+            row.querySelector(".live-link-url").placeholder = "Link URL " + next;
+            row.querySelector(".remove-link-btn").dataset.removeLink = next;
+            last.after(row);
+            wireLinkEditorEvents(row);
+        }}
+        if (!{str(owner).lower()} && !document.querySelector(".link-edit-row.hidden-link-row")) {{
+            addLinkBtn.style.display = "none";
+        }}
         renderLivePreview();
     }});
 }}
@@ -6844,3 +6956,6 @@ def buttn_edit_test_alias():
 
 
 auth_email.install(app, lambda: engine, init_database, _auth_page)
+account_security.install(app, lambda: engine, init_database, _auth_page)
+owner_admin.install(app, lambda: engine, _stripe_live_mode, lambda: STRIPE_SECRET_KEY,
+                    _app_nav_html, _app_nav_css)
