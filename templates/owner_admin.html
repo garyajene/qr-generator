@@ -46,7 +46,7 @@ th { color: #454b54; font-size: 14px; }
 </dl>
 <section>
 <h2>Stripe revenue</h2>
-<p class="muted">{{ stripe_mode }} mode. Last 30 days of Stripe account payment activity, including refunds. Net includes Stripe fees for these transactions.</p>
+<p class="muted">{% if stripe_mode == 'Unconfigured' %}Stripe is unconfigured.{% else %}{{ stripe_mode }} mode.{% endif %} Last 30 days of Stripe account payment activity, including refunds. Net includes Stripe fees for these transactions.</p>
 {% if revenue %}
 <div class="table-wrap"><table>
 <thead><tr><th scope="col">Currency</th><th scope="col">Gross payments</th><th scope="col">Refunds and reversals</th><th scope="col">Net</th></tr></thead>

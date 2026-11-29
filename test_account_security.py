@@ -193,6 +193,11 @@ def test_owner_mfa_plan_admin_controls_and_auditing(security_db, monkeypatch):
     assert b"<dt>Paid</dt><dd>1</dd>" in dashboard.data
     assert b"subscriber@example.com" in owner.get("/admin?q=SUBSCRIBER").data
     assert b"No matching accounts" in owner.get("/admin?q=%25").data
+    with monkeypatch.context() as context:
+        context.setattr(buttn, "STRIPE_SECRET_KEY", "")
+        unconfigured = owner.get("/admin?revenue=1")
+        assert unconfigured.status_code == 200
+        assert b"Stripe revenue is unavailable" in unconfigured.data
     assert b"BUTTN Pro" in owner.get("/account").data
     assert b"Upgrade to Pro" not in owner.get("/account").data
     assert owner.get("/generate-test").status_code == 200

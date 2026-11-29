@@ -49,9 +49,13 @@ def install(app, get_engine, stripe_mode, stripe_key, navigation, nav_css):
     def admin_dashboard():
         query = (request.args.get("q") or "").strip()[:254]
         page = max(1, min(100000, request.args.get("page", default=1, type=int)))
+        try:
+            mode = stripe_mode()
+        except ValueError:
+            mode = None
         params = {
             "query": "%" + query.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%",
-            "mode": stripe_mode(), "offset": (page - 1) * 25,
+            "mode": mode, "offset": (page - 1) * 25,
         }
         with get_engine().connect() as conn:
             stats = conn.execute(text("""
@@ -101,7 +105,8 @@ def install(app, get_engine, stripe_mode, stripe_key, navigation, nav_css):
         revenue = None
         if request.args.get("revenue") == "1":
             try:
-                revenue = stripe_revenue(stripe_key())
+                if mode is not None:
+                    revenue = stripe_revenue(stripe_key())
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 current_app.logger.warning("Stripe revenue overview unavailable")
         return render_template(
@@ -109,7 +114,7 @@ def install(app, get_engine, stripe_mode, stripe_key, navigation, nav_css):
             csrf=Markup(csrf_field()), stats=stats, customers=customers[:25], events=events,
             q=query, page=page, has_more=len(customers) > 25, revenue=revenue,
             revenue_requested=request.args.get("revenue") == "1",
-            stripe_mode={True: "Live", False: "Test", None: "Unconfigured"}[stripe_mode()],
+            stripe_mode={True: "Live", False: "Test", None: "Unconfigured"}[mode],
             status=request.args.get("status") if request.args.get("status") in {"suspend", "reactivate"} else "",
         )
 
