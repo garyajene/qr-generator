@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from werkzeug.security import generate_password_hash, check_password_hash
 import account_security
 import auth_email
+import complimentary
 import owner_admin
 
 app = Flask(__name__)
@@ -142,6 +143,7 @@ def init_database():
         # First requests can reach several Gunicorn workers concurrently.
         auth_email.migrate(conn)
         account_security.migrate(conn)
+        complimentary.migrate(conn)
 
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS profiles (
@@ -3512,19 +3514,19 @@ def _current_user_plan_status():
     try:
         init_database()
         with engine.begin() as conn:
-            row = conn.execute(text("""
-                SELECT
-                    account_type,
-                    trial_started_at,
-                    trial_ends_at,
-                    EXTRACT(EPOCH FROM (trial_ends_at - NOW())) AS trial_seconds_remaining
-                FROM users
-                WHERE id = :user_id
+            row = conn.execute(text(f"""
+                SELECT account_type, trial_started_at, trial_ends_at,
+                    EXTRACT(EPOCH FROM (trial_ends_at - NOW())) AS trial_seconds_remaining,
+                    {complimentary.ACTIVE} AS complimentary_active
+                FROM users LEFT JOIN complimentary_pro cp ON cp.user_id = users.id
+                WHERE users.id = :user_id
             """), {"user_id": user_id}).mappings().first()
 
             if not row:
                 return status
 
+            if row["complimentary_active"]:
+                return {**status, "account_type": "pro"}
             account_type = _normalize_account_type(row.get("account_type"))
 
             if account_type == "trial":
@@ -4083,21 +4085,23 @@ def _db_profile_account_type(username):
     try:
         init_database()
         with engine.begin() as conn:
-            row = conn.execute(text("""
+            row = conn.execute(text(f"""
                 SELECT
                     users.id AS user_id,
                     users.role,
                     COALESCE(users.account_type, 'free') AS account_type,
-                    users.trial_ends_at AS trial_ends_at
+                    users.trial_ends_at AS trial_ends_at,
+                    {complimentary.ACTIVE} AS complimentary_active
                 FROM profiles
                 LEFT JOIN users ON users.id = profiles.user_id
+                LEFT JOIN complimentary_pro cp ON cp.user_id = users.id
                 WHERE profiles.username = :username
             """), {"username": username}).mappings().first()
 
             if not row:
                 return "free"
 
-            if row["role"] == "owner":
+            if row["role"] == "owner" or row["complimentary_active"]:
                 return "pro"
             account_type = _normalize_account_type(row.get("account_type"))
             if account_type == "trial" and row.get("trial_ends_at") is not None:
