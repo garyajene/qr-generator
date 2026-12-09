@@ -6,16 +6,14 @@ import os
 import re
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from unittest.mock import Mock
 
-from cryptography.fernet import Fernet
-import pyotp
 import pytest
 from sqlalchemy import create_engine, text
 from werkzeug.security import generate_password_hash
 
-import account_security
 import app as buttn
 import owner_admin
 
@@ -65,19 +63,88 @@ def login(client, email, **extra):
                                        "email": email, "password": PASSWORD, **extra})
 
 
-def provision(db, monkeypatch, email):
-    owner_id = add_user(db, email, plan="free")
-    clock = int(time.time()) // 30 * 30
-    monkeypatch.setattr(account_security.time, "time", lambda: clock)
-    monkeypatch.setenv("OWNER_MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    secret = pyotp.random_base32()
-    monkeypatch.setattr(account_security.pyotp, "random_base32", lambda: secret)
-    monkeypatch.setattr(account_security, "getpass", lambda _: pyotp.TOTP(secret).at(clock))
-    runner = buttn.app.test_cli_runner()
-    result = runner.invoke(args=["provision-owner", "--email", email], input="y\n")
-    assert result.exit_code == 0, result.output
-    assert runner.invoke(args=["provision-owner", "--email", email], input="y\n").exit_code != 0
-    return owner_id, pyotp.TOTP(secret), clock
+@pytest.fixture
+def owner_link_token(monkeypatch):
+    token = secrets.token_urlsafe(32)
+    monkeypatch.setenv("BUTTN_OWNER_LINK_TOKEN", token)
+    monkeypatch.delenv("BUTTN_OWNER_EMAIL", raising=False)
+    return token
+
+
+def redeem(client, token):
+    return client.post("/owner-access", json={"token": token})
+
+
+def test_owner_link_rejects_missing_or_invalid_tokens(monkeypatch, owner_link_token):
+    client = buttn.app.test_client()
+    response = client.get("/owner-access")
+    assert response.status_code == 200
+    assert owner_link_token.encode() not in response.data
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["X-Robots-Tag"] == "noindex, nofollow"
+    for token in ("", None, "é" * 43, secrets.token_urlsafe(32)):
+        assert redeem(client, token).status_code == 404
+    assert client.post("/owner-access", data={"token": owner_link_token}).status_code == 404
+    monkeypatch.delenv("BUTTN_OWNER_LINK_TOKEN")
+    assert redeem(client, owner_link_token).status_code == 404
+    assert client.get("/admin").location == "/login"
+
+
+def test_owner_provisioning_requires_active_verified_account_and_is_idempotent(
+    security_db, monkeypatch, owner_link_token,
+):
+    email = "master@example.com"
+    owner_id = add_user(security_db, email, verified=False)
+    other_id = add_user(security_db, "other@example.com")
+    monkeypatch.setenv("BUTTN_OWNER_EMAIL", email)
+    assert redeem(buttn.app.test_client(), owner_link_token).status_code == 404
+    with security_db.begin() as conn:
+        conn.execute(text("UPDATE users SET email_verified = TRUE, suspended_at = NOW() WHERE id = :id"),
+                     {"id": owner_id})
+    assert redeem(buttn.app.test_client(), owner_link_token).status_code == 404
+    with security_db.begin() as conn:
+        conn.execute(text("UPDATE users SET suspended_at = NULL WHERE id = :id"), {"id": owner_id})
+
+    def activate(_):
+        return redeem(buttn.app.test_client(), owner_link_token).json
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert list(workers.map(activate, range(2))) == [{"ok": True, "redirect": "/admin"}] * 2
+
+    monkeypatch.setenv("BUTTN_OWNER_EMAIL", "other@example.com")
+    assert redeem(buttn.app.test_client(), owner_link_token).status_code == 404
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT id, role FROM users ORDER BY id")).all() == [
+            (owner_id, "owner"), (other_id, "customer"),
+        ]
+        assert conn.execute(text("SELECT target_id FROM admin_audit_log")).scalars().all() == [owner_id]
+
+
+def test_existing_owner_preserved_and_token_rotation_revokes_session(
+    security_db, monkeypatch, owner_link_token,
+):
+    owner_id = add_user(security_db, "previous-owner@example.com")
+    with security_db.begin() as conn:
+        conn.execute(text("UPDATE users SET role = 'owner', session_version = 7 WHERE id = :id"), {"id": owner_id})
+    client = buttn.app.test_client()
+    assert redeem(client, owner_link_token).json == {"ok": True, "redirect": "/admin"}
+    assert client.get("/admin").status_code == 200
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT id, session_version FROM users WHERE role = 'owner'")).one() == (owner_id, 7)
+        assert conn.execute(text("SELECT COUNT(*) FROM admin_audit_log")).scalar_one() == 0
+
+    # A previously signed MFA session cannot reach the dashboard after migration.
+    with client.session_transaction() as owner_session:
+        owner_session.pop("owner_link_fingerprint")
+        owner_session["owner_mfa"] = True
+    assert client.get("/admin").location == "/login"
+    assert redeem(client, owner_link_token).status_code == 200
+    rotated = secrets.token_urlsafe(32)
+    monkeypatch.setenv("BUTTN_OWNER_LINK_TOKEN", rotated)
+    assert client.get("/admin").location == "/login"
+    assert redeem(client, owner_link_token).status_code == 404
+    assert redeem(client, rotated).status_code == 200
 
 
 def test_public_and_private_route_boundaries(security_db):
@@ -152,10 +219,11 @@ def test_customer_owns_only_their_profiles_and_account(security_db):
     assert client.get("/account").location == "/login"
 
 
-def test_owner_mfa_plan_admin_controls_and_auditing(security_db, monkeypatch):
+def test_owner_link_plan_admin_controls_and_auditing(security_db, monkeypatch, owner_link_token):
     monkeypatch.setattr(buttn, "STRIPE_SECRET_KEY", "sk_test_fixture")
     customer_id = add_user(security_db, "subscriber@example.com", plan="pro")
-    owner_id, totp, clock = provision(security_db, monkeypatch, "master@example.com")
+    owner_id = add_user(security_db, "master@example.com")
+    monkeypatch.setenv("BUTTN_OWNER_EMAIL", "master@example.com")
     with security_db.begin() as conn:
         conn.execute(text("""
             INSERT INTO profiles (username, user_id)
@@ -171,19 +239,11 @@ def test_owner_mfa_plan_admin_controls_and_auditing(security_db, monkeypatch):
     cookie = customer.get_cookie(buttn.app.config["SESSION_COOKIE_NAME"]).value
 
     owner = buttn.app.test_client()
-    assert login(owner, "master@example.com").location == "/owner-mfa"
-    assert owner.get("/admin").location == "/login"
-    assert owner.get("/generate").location == "/login"
-    assert owner.post("/owner-mfa", data={"code": totp.at(clock + 30)}).status_code == 400
-    token = csrf(owner, "/owner-mfa")
-    assert owner.post("/owner-mfa", data={"csrf_token": token, "code": totp.at(clock)}).status_code == 400
-    monkeypatch.setattr(account_security.time, "time", lambda: clock + 30)
-    assert owner.post("/owner-mfa", data={"csrf_token": token, "code": totp.at(clock + 30)}).location == "/account"
-    replay = buttn.app.test_client()
-    assert login(replay, "master@example.com").location == "/owner-mfa"
-    assert replay.post("/owner-mfa", data={"csrf_token": csrf(replay, "/owner-mfa"),
-                                           "code": totp.at(clock + 30)}).status_code == 400
-    assert replay.get("/admin").location == "/login"
+    # The designated email does not grant access through password login.
+    assert login(owner, "master@example.com").location == "/account"
+    assert owner.get("/admin").status_code == 403
+    assert redeem(owner, owner_link_token).json == {"ok": True, "redirect": "/admin"}
+    assert login(buttn.app.test_client(), "master@example.com").status_code == 403
 
     dashboard = owner.get("/admin?q=paid-profile")
     assert dashboard.status_code == 200

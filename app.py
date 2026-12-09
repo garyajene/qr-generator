@@ -3420,8 +3420,8 @@ def login():
                     session.clear()
                     return _auth_page("Log In", "This account is suspended."), 403
                 if user["role"] == "owner":
-                    account_security.start_owner_challenge(user)
-                    return redirect("/owner-mfa", code=303)
+                    session.clear()
+                    return _auth_page("Log In", "Use your private owner access link to sign in."), 403
                 account_security.sign_in(user)
                 return redirect("/account")
         except Exception:
@@ -4777,7 +4777,7 @@ def _icon_select_html(name, selected_icon):
 
 RESERVED_BUTTN_URLS = {
     "admin", "login", "signup", "support", "help",
-    "api", "settings", "dashboard", "owner-mfa", "generate", "generate-test", "db-status",
+    "api", "settings", "dashboard", "owner-mfa", "owner-access", "generate", "generate-test", "db-status",
     "register", "logout", "account", "verify-email", "resend-verification",
     "forgot-password", "reset-password", "static", "stripe", "buttn"
 }
@@ -6956,6 +6956,6 @@ def buttn_edit_test_alias():
 
 
 auth_email.install(app, lambda: engine, init_database, _auth_page)
-account_security.install(app, lambda: engine, init_database, _auth_page)
+account_security.install(app, lambda: engine)
 owner_admin.install(app, lambda: engine, _stripe_live_mode, lambda: STRIPE_SECRET_KEY,
                     _app_nav_html, _app_nav_css)

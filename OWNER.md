@@ -1,65 +1,60 @@
-# BUTTN master owner setup
+# BUTTN private owner access
 
-## Railway service variables
+Bookmark this URL privately, replacing the placeholder with the actual token:
 
-Set these on the BUTTN **web service** in the intended Railway environment. Stage
-the changes with the reviewed release, then deploy manually when ready.
-
-| Variable | Value |
-| --- | --- |
-| `SECRET_KEY` | Required at startup. Keep the existing value if it is a strong, private random key. Otherwise generate one with `python -c 'import secrets; print(secrets.token_hex(32))'`. Deploying the new cookie format signs customers out once. |
-| `OWNER_MFA_ENCRYPTION_KEY` | New. Generate once with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'` after installing `requirements.txt`. Save the key in a protected backup. The owner’s encrypted authenticator requires the same key after restarts and redeployments. |
-
-Railway continues using the existing `DATABASE_URL`, `TURNSTILE_SITE_KEY`,
-`TURNSTILE_SECRET_KEY`, `STRIPE_SECRET_KEY`, and `STRIPE_WEBHOOK_SECRET`. Stripe
-revenue uses read access to Stripe balance transactions. A restricted Stripe
-key needs that permission in addition to its existing billing permissions.
-The dashboard loads the last 30 days of account-wide Stripe payments and
-refunds on request. It displays separate currency totals in Stripe minor units,
-with net amounts after applicable Stripe fees. The Paid total uses the
-application’s synced Stripe subscriptions for the current Stripe mode.
-
-## Activate the designated account
-
-1. Register the designated email at `/register` if needed, verify it through the
-   existing email flow, and confirm it can sign in. Use an active account you control.
-2. Set the two variables above and manually release the reviewed revision. Wait
-   for the web service to be healthy over HTTPS. The application uses its
-   existing PostgreSQL initialization to add the role, suspension, and audit
-   fields without rewriting existing account or subscription data.
-3. Open a private interactive terminal in the running BUTTN web service. Railway
-   CLI users can run `railway ssh --service WEB_SERVICE --environment ENVIRONMENT`
-   from the linked Railway project. In the deployed application directory run:
-
-   ```sh
-   python -m flask --app app provision-owner --email 'YOUR_VERIFIED_EMAIL'
-   ```
-
-4. Check the email in the confirmation prompt. Add the displayed setup key as a
-   time-based authenticator entry and enter the current six-digit code at the
-   hidden prompt. Keep the setup key private and store a backup in your password
-   manager. Provisioning grants the single owner role and records the change in
-   the audit log. The command refuses to provision a second account.
-5. Wait for a fresh authenticator code. Sign in normally, complete the authenticator
-   challenge, and open `/admin`. The owner gets Pro access immediately, including
-   accounts and profiles that have no subscription or an expired trial.
-
-Suspension blocks private access immediately and invalidates existing sessions.
-Reactivation allows fresh sign-ins. Existing public profile URLs and billing
-relationships remain active. Record-preserving controls remain available in the
-owner dashboard. The owner is excluded from self-deletion and customer
-suspension controls.
-
-## Verify locally
-
-```sh
-python -m pip install -r requirements.txt pytest
-export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-export TEST_DATABASE_URL='postgresql+psycopg://USER:PASSWORD@localhost:5432/DISPOSABLE_DB'
-python -m pytest -q
+```text
+https://mybuttn.com/owner-access#YOUR_BUTTN_OWNER_LINK_TOKEN
 ```
 
-Automated tests use disposable PostgreSQL schemas and mock Stripe, Turnstile,
-and SES responses. After the manual release, verify real Turnstile registration,
-the Stripe overview with the service's live Stripe credentials, and the owner
-MFA flow on the production HTTPS origin.
+Keep the `#` before the token. The browser removes the fragment from the address
+bar and sends it directly to BUTTN for sign-in, then takes you to `/admin`. The full
+bookmark grants owner access. Save it in a password manager and keep it out of
+GitHub, pull requests, chat, and screenshots.
+
+## Activate in Railway
+
+1. In a password manager, generate a **48-character random password** using only
+   uppercase letters, lowercase letters, and digits. Use a fresh value dedicated
+   to BUTTN. Keep it in the password manager.
+2. In Railway, open **Buttn → production → qr-generator → Variables**. Add
+   `BUTTN_OWNER_LINK_TOKEN` with the generated value. Seal the variable if desired
+   after storing a private copy.
+3. If the owner account is already provisioned, leave `BUTTN_OWNER_EMAIL` unset.
+   For a first-time setup, register your intended owner email on BUTTN, complete
+   email verification, and set `BUTTN_OWNER_EMAIL` to that account's email.
+   If you are unsure whether an owner exists, leave the email unset and try the
+   link first. If needed, set it to the intended verified account. A different
+   email cannot replace an existing owner.
+4. Deploy the reviewed revision and apply the staged Railway variables. Keep
+   the existing `SECRET_KEY`, database, email, Turnstile, and Stripe settings.
+   The new revision no longer uses `OWNER_MFA_ENCRYPTION_KEY`. You can remove it
+   from the web service once the new owner link works.
+5. Open the private link. On first use, a configured active, verified account
+   becomes the owner only if there is no owner already. The app retains the
+   account ID, existing profiles, and billing records. The owner role grants
+   unlimited Pro access without a payment or expiration.
+
+The normal login form remains available for customers. Owners sign in using the
+private link. Earlier owner sessions require a fresh sign-in. To revoke the link
+and sessions created with it, remove or rotate `BUTTN_OWNER_LINK_TOKEN` and apply
+the Railway variable change. Save a new private bookmark after rotating.
+
+## Dashboard
+
+`/admin` retains the customer directory, search, suspension, reactivation, audit
+history, and Stripe reporting. Suspension invalidates customer sessions and
+leaves public profiles and Stripe billing records in place. The owner account
+cannot be suspended or deleted through customer controls.
+
+Stripe revenue uses read access to Stripe balance transactions. A restricted
+Stripe key needs that permission in addition to its existing billing permissions.
+The dashboard loads the last 30 days of account-wide Stripe payments and refunds
+on request. The Paid count uses synced subscriptions for the current Stripe mode.
+
+## Local verification
+
+Install `requirements.txt` and `pytest`. Set a local random `SECRET_KEY` and
+point `TEST_DATABASE_URL` at a disposable PostgreSQL database, then run
+`python -m pytest -q`. Integration tests use isolated schemas and mock external
+providers. After deployment, check the private link and Stripe report on the
+production HTTPS origin using the existing service settings.

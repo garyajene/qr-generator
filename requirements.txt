@@ -7,5 +7,3 @@ sqlalchemy
 psycopg2-binary
 psycopg[binary]
 boto3
-pyotp
-cryptography
