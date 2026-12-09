@@ -39,6 +39,18 @@ private link. Earlier owner sessions require a fresh sign-in. To revoke the link
 and sessions created with it, remove or rotate `BUTTN_OWNER_LINK_TOKEN` and apply
 the Railway variable change. Save a new private bookmark after rotating.
 
+## Troubleshoot a rejected link
+
+Open the production web service's deploy logs and search for
+`Owner access rejected`. The public page uses the same error for several cases.
+`token_configuration_invalid` means the live variable is missing or fails the
+format check. `token_missing` or `token_mismatch` means the browser did not send the
+matching fragment. `owner_email_missing`, `owner_account_not_found`,
+`owner_account_ambiguous`, and `owner_account_ineligible` indicate an account setup
+problem after the token matched. `existing_owner_email_mismatch` and
+`existing_owner_ineligible` indicate that the current owner failed an account
+check. The logs contain reason codes only. Compare the token privately if needed.
+
 ## Dashboard
 
 `/admin` retains the customer directory, search, suspension, reactivation, audit

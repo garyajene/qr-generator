@@ -75,7 +75,7 @@ def redeem(client, token):
     return client.post("/owner-access", json={"token": token})
 
 
-def test_owner_link_rejects_missing_or_invalid_tokens(monkeypatch, owner_link_token):
+def test_owner_link_rejects_missing_or_invalid_tokens(monkeypatch, owner_link_token, caplog):
     client = buttn.app.test_client()
     response = client.get("/owner-access")
     assert response.status_code == 200
@@ -89,6 +89,42 @@ def test_owner_link_rejects_missing_or_invalid_tokens(monkeypatch, owner_link_to
     monkeypatch.delenv("BUTTN_OWNER_LINK_TOKEN")
     assert redeem(client, owner_link_token).status_code == 404
     assert client.get("/admin").location == "/login"
+    for reason in ("token_missing", "token_mismatch", "token_configuration_invalid"):
+        assert "reason=" + reason in caplog.text
+
+
+def test_owner_activation_normalizes_config_and_legacy_account_email(
+    security_db, monkeypatch, owner_link_token, caplog,
+):
+    email = "  Master@Example.com "
+    owner_id = add_user(security_db, email, plan="pro")
+    monkeypatch.setenv("BUTTN_OWNER_EMAIL", " master@example.com ")
+    monkeypatch.setenv("BUTTN_OWNER_LINK_TOKEN", owner_link_token + "\n")
+    client = buttn.app.test_client()
+    wrong_token = secrets.token_urlsafe(32)
+    assert redeem(client, wrong_token).status_code == 404
+    assert "reason=token_mismatch" in caplog.text
+
+    assert redeem(client, owner_link_token + " ").json == {"ok": True, "redirect": "/admin"}
+    assert client.get("/admin").status_code == 200
+    assert b"BUTTN Pro" in client.get("/account").data
+    assert "reason=owner_provisioned" in caplog.text
+    for private_value in (owner_link_token, wrong_token, email.strip(), "master@example.com"):
+        assert private_value not in caplog.text
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT id, email, account_type FROM users WHERE role = 'owner'")).one() == (
+            owner_id, email, "pro",
+        )
+
+
+def test_owner_activation_rejects_ambiguous_email(security_db, monkeypatch, owner_link_token, caplog):
+    monkeypatch.setenv("BUTTN_OWNER_EMAIL", "master@example.com")
+    add_user(security_db, "MASTER@example.com")
+    add_user(security_db, "master@example.com")
+    assert redeem(buttn.app.test_client(), owner_link_token).status_code == 404
+    assert "reason=owner_account_ambiguous" in caplog.text
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM users WHERE role = 'owner'")).scalar_one() == 0
 
 
 def test_owner_provisioning_requires_active_verified_account_and_is_idempotent(

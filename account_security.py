@@ -65,7 +65,7 @@ def sign_in(user):
 
 
 def _owner_token():
-    token = os.environ.get("BUTTN_OWNER_LINK_TOKEN", "")
+    token = os.environ.get("BUTTN_OWNER_LINK_TOKEN", "").strip()
     return token if re.fullmatch(r"[A-Za-z0-9_-]{43,256}", token) else ""
 
 
@@ -102,19 +102,39 @@ def _find_or_activate_owner(engine):
             SELECT {USER_FIELDS} FROM users WHERE role = 'owner'
         """)).mappings().first()
         if owner:
-            if owner["email_verified"] and not owner["suspended_at"] and (not email or owner["email"].lower() == email):
-                return owner
-            return None
+            if email and owner["email"].strip().lower() != email:
+                return None, "existing_owner_email_mismatch"
+            if not owner["email_verified"] or owner["suspended_at"]:
+                return None, "existing_owner_ineligible"
+            return owner, "existing_owner"
         if not email:
-            return None
+            return None, "owner_email_missing"
+
+        matches = conn.execute(text(f"""
+            SELECT {USER_FIELDS} FROM users
+            WHERE lower(btrim(email)) = :email
+            LIMIT 2 FOR UPDATE
+        """), {"email": email}).mappings().all()
+        if not matches:
+            return None, "owner_account_not_found"
+        if len(matches) != 1:
+            return None, "owner_account_ambiguous"
+        account = matches[0]
+        if account["role"] != "customer" or not account["email_verified"] or account["suspended_at"]:
+            return None, "owner_account_ineligible"
+
         owner = conn.execute(text(f"""
             UPDATE users SET role = 'owner', session_version = session_version + 1
-            WHERE email = :email AND role = 'customer' AND email_verified AND suspended_at IS NULL
+            WHERE id = :id
             RETURNING {USER_FIELDS}
-        """), {"email": email}).mappings().first()
-        if owner:
-            audit(conn, owner["id"], owner["id"], "provision_owner")
-        return owner
+        """), {"id": account["id"]}).mappings().one()
+        audit(conn, owner["id"], owner["id"], "provision_owner")
+        return owner, "owner_provisioned"
+
+
+def _reject_owner_access(reason, status=404):
+    current_app.logger.warning("Owner access rejected reason=%s", reason)
+    return jsonify(ok=False), status
 
 
 def install(app, get_engine):
@@ -174,21 +194,26 @@ def install(app, get_engine):
         if request.method in {"GET", "HEAD"}:
             return render_template("owner_access.html")
         token = _owner_token()
+        if not token:
+            return _reject_owner_access("token_configuration_invalid")
         payload = request.get_json(silent=True)
         supplied = payload.get("token") if isinstance(payload, dict) else None
-        if (not token or not isinstance(supplied, str) or len(supplied) != len(token)
-                or not hmac.compare_digest(supplied.encode(), token.encode())):
-            return jsonify(ok=False), 404
+        if not isinstance(supplied, str) or not supplied.strip():
+            return _reject_owner_access("token_missing")
+        supplied = supplied.strip()
+        if not supplied.isascii() or not hmac.compare_digest(supplied, token):
+            return _reject_owner_access("token_mismatch")
         engine = get_engine()
         if engine is None:
-            return jsonify(ok=False), 503
+            return _reject_owner_access("database_not_configured", 503)
         try:
-            owner = _find_or_activate_owner(engine)
+            owner, reason = _find_or_activate_owner(engine)
         except SQLAlchemyError:
-            current_app.logger.warning("Owner access database unavailable")
-            return jsonify(ok=False), 503
+            return _reject_owner_access("database_error", 503)
         if owner is None:
-            return jsonify(ok=False), 404
+            return _reject_owner_access(reason)
+        if reason == "owner_provisioned":
+            current_app.logger.warning("Owner access activated reason=%s", reason)
         sign_in(owner)
         session["owner_link_fingerprint"] = _owner_fingerprint(token)
         return jsonify(ok=True, redirect=url_for("admin_dashboard"))
