@@ -65,8 +65,9 @@ on request. The Paid count uses synced subscriptions for the current Stripe mode
 
 ## Complimentary Pro
 
-From `/admin`, open **Create Complimentary Account**, enter the recipient email,
-and choose 30 days, 90 days, or lifetime. The recipient gets a single-use
+From `/admin`, enter the recipient email in **New complimentary account**,
+choose 30 days, 90 days, or lifetime, then click **Create Complimentary Account**.
+The recipient gets a single-use
 password setup link by email. Use **Resend setup link** in **Complimentary
 accounts** if delivery fails or the link expires.
 

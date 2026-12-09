@@ -412,7 +412,12 @@ def test_complimentary_invitation_setup_and_expiration(security_db, monkeypatch,
         conn.execute(text("UPDATE users SET role = 'owner' WHERE id = :id"), {"id": master_id})
     owner = buttn.app.test_client()
     assert redeem(owner, owner_link_token).status_code == 200
-    csrf_token = csrf(owner, "/admin")
+    dashboard = owner.get("/admin").get_data(as_text=True)
+    form = re.search(r'<form class="create-account" method="post" action="/admin/complimentary/create">(.*?)</form>',
+                     dashboard, re.S)[1]
+    assert '<button type="submit">Create Complimentary Account</button>' in form
+    assert "<summary" not in dashboard.split("</section>", 1)[0]
+    csrf_token = re.search(r'name="csrf_token" value="([^"]+)"', form)[1]
     ses = Mock()
     monkeypatch.setattr(auth_email.boto3, "client", Mock(return_value=ses))
 
