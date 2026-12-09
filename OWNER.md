@@ -63,6 +63,19 @@ Stripe key needs that permission in addition to its existing billing permissions
 The dashboard loads the last 30 days of account-wide Stripe payments and refunds
 on request. The Paid count uses synced subscriptions for the current Stripe mode.
 
+## Complimentary Pro
+
+From `/admin`, open **Create Complimentary Account**, enter the recipient email,
+and choose 30 days, 90 days, or lifetime. The recipient gets a single-use
+password setup link by email. Use **Resend setup link** in **Complimentary
+accounts** if delivery fails or the link expires.
+
+For an existing customer, search the directory and choose **Grant complimentary
+Pro**. An extension adds time to an active end date. A fresh or expired grant
+starts from today. Revoking or expiring a grant returns the account to its
+underlying plan, usually Free. Existing subscriptions and account data are
+preserved.
+
 ## Local verification
 
 Install `requirements.txt` and `pytest`. Set a local random `SECRET_KEY` and

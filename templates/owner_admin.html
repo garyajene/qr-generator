@@ -38,9 +38,24 @@ th { color: #454b54; font-size: 14px; }
 {{ navigation }}
 <main>
 <h1>Owner dashboard</h1>
+{% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+{% macro duration_options() %}
+<select name="duration" required>
+<option value="30">30 days</option><option value="90">90 days</option><option value="lifetime">Lifetime</option>
+</select>
+{% endmacro %}
+<details class="manage">
+<summary class="button">Create Complimentary Account</summary>
+<form method="post" action="{{ url_for('admin_complimentary_create') }}">
+{{ csrf }}
+<label>Recipient email <input type="email" name="email" maxlength="254" required></label>
+<label>Duration {{ duration_options() }}</label>
+<button type="submit">Create account and send setup link</button>
+</form>
+</details>
 {% if status %}<p role="status">Customer account {{ 'suspended' if status == 'suspend' else 'reactivated' }}.</p>{% endif %}
 <dl class="stats" aria-label="Account totals">
-{% for key, label in [('total','Registered'), ('verified','Verified'), ('unverified','Unverified'), ('active','Active'), ('suspended','Suspended'), ('free','Free'), ('trial','Trial'), ('paid','Paid')] %}
+{% for key, label in [('total','Registered'), ('verified','Verified'), ('unverified','Unverified'), ('active','Active'), ('suspended','Suspended'), ('free','Free'), ('trial','Trial'), ('paid','Paid'), ('complimentary','Complimentary Pro')] %}
 <div><dt>{{ label }}</dt><dd>{{ stats[key] }}</dd></div>
 {% endfor %}
 </dl>
@@ -61,19 +76,24 @@ th { color: #454b54; font-size: 14px; }
 {% elif revenue_requested %}
 <p>Stripe revenue is unavailable.</p>
 {% endif %}
-<a class="button" href="{{ url_for('admin_dashboard', q=q, page=page, revenue=1) }}">{{ 'Refresh' if revenue_requested else 'Load' }} Stripe revenue</a>
+<a class="button" href="{{ url_for('admin_dashboard', q=q, group=group, page=page, revenue=1) }}">{{ 'Refresh' if revenue_requested else 'Load' }} Stripe revenue</a>
 </section>
 <section>
-<h2>Customers</h2>
+<nav class="pagination" aria-label="Account lists">
+<a href="{{ url_for('admin_dashboard', q=q) }}"{% if group == 'customers' %} aria-current="page"{% endif %}>Customers and paid subscribers</a>
+<a href="{{ url_for('admin_dashboard', q=q, group='complimentary') }}"{% if group == 'complimentary' %} aria-current="page"{% endif %}>Complimentary accounts</a>
+</nav>
+<h2>{{ 'Complimentary accounts' if group == 'complimentary' else 'Customers and paid subscribers' }}</h2>
 <form action="{{ url_for('admin_dashboard') }}" method="get" class="search">
+<input type="hidden" name="group" value="{{ group }}">
 <label for="search">Username or email</label>
 <input id="search" name="q" type="search" maxlength="254" value="{{ q }}">
 <button type="submit">Search</button>
-{% if q %}<a href="{{ url_for('admin_dashboard') }}">Clear</a>{% endif %}
+{% if q %}<a href="{{ url_for('admin_dashboard', group=group) }}">Clear</a>{% endif %}
 </form>
 {% if customers %}
 <div class="table-wrap"><table class="customers">
-<thead><tr><th scope="col">Account</th><th scope="col">Access</th><th scope="col">Registered</th><th scope="col">Plan / Stripe</th><th scope="col">Trial ends</th><th scope="col">Manage</th></tr></thead>
+<thead><tr><th scope="col">Account</th><th scope="col">Access</th><th scope="col">Registered</th><th scope="col">Plan / Stripe</th><th scope="col">{{ 'Complimentary access' if group == 'complimentary' else 'Trial ends' }}</th><th scope="col">Manage</th></tr></thead>
 <tbody>
 {% for customer in customers %}
 <tr>
@@ -81,9 +101,37 @@ th { color: #454b54; font-size: 14px; }
 <td data-label="Access"><div>{{ 'Suspended' if customer.suspended_at else ('Active' if customer.email_verified else 'Unverified') }}<br><span class="muted">{{ 'Verified' if customer.email_verified else 'Verification pending' }}</span></div></td>
 <td data-label="Registered">{{ customer.created_at.strftime('%Y-%m-%d') }}</td>
 <td data-label="Plan / Stripe"><div>{{ customer.plan }}<br><span class="muted">{{ customer.subscription_status or 'No synced subscription' }}</span></div></td>
+{% if group == 'complimentary' %}
+<td data-label="Complimentary access">
+{% if customer.revoked_at %}Revoked{% elif not customer.complimentary_active %}Expired
+{% elif customer.expires_at %}Until {{ customer.expires_at.strftime('%Y-%m-%d') }} UTC{% else %}Lifetime{% endif %}
+</td>
+{% else %}
 <td data-label="Trial ends">{{ customer.trial_ends_at.strftime('%Y-%m-%d') if customer.trial_ends_at else '—' }}</td>
+{% endif %}
 <td data-label="Manage">
 {% if customer.role == 'customer' %}
+<details class="manage">
+<summary>{{ 'Manage complimentary Pro' if customer.complimentary_active else 'Grant complimentary Pro' }}</summary>
+<form method="post" action="{{ url_for('admin_complimentary_manage', user_id=customer.id) }}">
+{{ csrf }}
+<input type="hidden" name="action" value="grant">
+<label>{{ 'Extend by' if customer.complimentary_active else 'Duration' }} {{ duration_options() }}</label>
+<button type="submit">{{ 'Extend access' if customer.complimentary_active else 'Grant access' }}</button>
+</form>
+{% if customer.complimentary_active %}
+<form method="post" action="{{ url_for('admin_complimentary_manage', user_id=customer.id) }}">
+{{ csrf }}
+<button type="submit" name="action" value="revoke">Revoke complimentary access</button>
+</form>
+{% if customer.invited and not customer.email_verified and not customer.suspended_at %}
+<form method="post" action="{{ url_for('admin_complimentary_manage', user_id=customer.id) }}">
+{{ csrf }}
+<button type="submit" name="action" value="resend">Resend setup link</button>
+</form>
+{% endif %}
+{% endif %}
+</details>
 {% set action = 'reactivate' if customer.suspended_at else 'suspend' %}
 <details class="manage">
 <summary>{{ action|capitalize }}</summary>
@@ -101,9 +149,9 @@ th { color: #454b54; font-size: 14px; }
 </tbody></table></div>
 {% else %}<p>No matching accounts.</p>{% endif %}
 <nav class="pagination" aria-label="Customer pages">
-{% if page > 1 %}<a href="{{ url_for('admin_dashboard', q=q, page=page-1) }}">Previous</a>{% endif %}
+{% if page > 1 %}<a href="{{ url_for('admin_dashboard', q=q, group=group, page=page-1) }}">Previous</a>{% endif %}
 <span>Page {{ page }}</span>
-{% if has_more %}<a href="{{ url_for('admin_dashboard', q=q, page=page+1) }}">Next</a>{% endif %}
+{% if has_more %}<a href="{{ url_for('admin_dashboard', q=q, group=group, page=page+1) }}">Next</a>{% endif %}
 </nav>
 </section>
 <section>

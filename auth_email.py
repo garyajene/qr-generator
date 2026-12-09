@@ -23,9 +23,13 @@ def migrate(conn):
     conn.execute(text("""CREATE TABLE IF NOT EXISTS account_email_tokens (
         token_hash TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        purpose TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
+        purpose TEXT NOT NULL,
         expires_at BIGINT NOT NULL
     )"""))
+    conn.execute(text("""
+        ALTER TABLE account_email_tokens DROP CONSTRAINT IF EXISTS account_email_tokens_purpose_check,
+            ADD CONSTRAINT account_email_tokens_purpose_check CHECK (purpose IN ('verify', 'reset', 'setup'))
+    """))
     conn.execute(text("CREATE INDEX IF NOT EXISTS account_email_tokens_user ON account_email_tokens (user_id, purpose)"))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS account_email_limits (
         key_hash TEXT PRIMARY KEY, bucket BIGINT NOT NULL, attempts INTEGER NOT NULL
@@ -72,11 +76,13 @@ def _lock_user(conn, user_id):
 
 def send_email(email, purpose, token):
     verify = purpose == "verify"
-    title = "Verify your email" if verify else "Reset your password"
-    path = "/verify-email" if verify else "/reset-password"
+    title = {"verify": "Verify your email", "reset": "Reset your password", "setup": "Set up your BUTTN password"}[purpose]
+    path = {"verify": "/verify-email", "reset": "/reset-password", "setup": "/account/setup-password"}[purpose]
     link = PUBLIC_ORIGIN + path + "?token=" + token
-    expiry = "24 hours" if verify else "30 minutes"
+    expiry = "30 minutes" if purpose == "reset" else "24 hours"
     intro = "Welcome to BUTTN! Confirm your email to activate your account." if verify else "We received a request to reset your BUTTN password."
+    if purpose == "setup":
+        intro = "You've been invited to BUTTN with complimentary Pro access. Set your password to activate your account."
     plain = f"{title}\n\n{intro}\n\n{link}\n\nThis single-use link expires in {expiry}. If you didn't request this, you can ignore this email.\n\nThe BUTTN team | mybuttn.com"
     body = f'''<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body style="margin:0;background:#f3f5f7;font-family:Arial,sans-serif;color:#111;padding:20px">
@@ -102,13 +108,13 @@ def send_for_user(engine, user, purpose):
     try:
         with engine.begin() as conn:
             current = _lock_user(conn, user["id"])
-            if not current or (purpose == "verify" and current["email_verified"]):
+            if not current or (purpose in {"verify", "setup"} and current["email_verified"]):
                 return False
             conn.execute(text("DELETE FROM account_email_tokens WHERE expires_at <= :now"), {"now": int(time.time())})
             conn.execute(text("""INSERT INTO account_email_tokens (token_hash, user_id, purpose, expires_at)
                 VALUES (:hash, :id, :purpose, :expires)"""),
                 {"hash": digest, "id": user["id"], "purpose": purpose,
-                 "expires": int(time.time()) + (86400 if purpose == "verify" else 1800)})
+                 "expires": int(time.time()) + (1800 if purpose == "reset" else 86400)})
         send_email(user["email"], purpose, token)
         return True
     except Exception:
@@ -142,18 +148,23 @@ def consume(engine, token, purpose, password=None):
             return False
         if purpose == "verify":
             conn.execute(text("UPDATE users SET email_verified = TRUE WHERE id = :id"), {"id": user_id})
+            conn.execute(text("DELETE FROM account_email_tokens WHERE user_id = :id AND purpose = 'verify'"), {"id": user_id})
         else:
-            conn.execute(text("UPDATE users SET password_hash = :password WHERE id = :id"),
-                         {"id": user_id, "password": generate_password_hash(password)})
-        conn.execute(text("DELETE FROM account_email_tokens WHERE user_id = :id AND purpose = :purpose"),
-                     {"id": user_id, "purpose": purpose})
+            conn.execute(text("""
+                UPDATE users SET password_hash = :password, email_verified = email_verified OR :setup
+                WHERE id = :id
+            """), {"id": user_id, "password": generate_password_hash(password), "setup": purpose == "setup"})
+            conn.execute(text("""
+                DELETE FROM account_email_tokens WHERE user_id = :id
+                    AND (purpose IN ('reset', 'setup') OR :setup)
+            """), {"id": user_id, "setup": purpose == "setup"})
     return True
 
 
 def install(app, get_engine, init_database, page):
     @app.after_request
     def private_email_pages(response):
-        if request.path in ("/verify-email", "/reset-password", "/forgot-password", "/resend-verification"):
+        if request.path in ("/verify-email", "/reset-password", "/account/setup-password", "/forgot-password", "/resend-verification"):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -203,25 +214,33 @@ def install(app, get_engine, init_database, page):
 
     @app.route("/reset-password", methods=["GET", "POST"])
     def reset_password():
+        return set_password("reset")
+
+    @app.route("/account/setup-password", methods=["GET", "POST"])
+    def setup_password():
+        return set_password("setup")
+
+    def set_password(purpose):
+        title = "Set up your password" if purpose == "setup" else "Reset password"
         token = request.args.get("token", "")
-        fields = '<p>Use at least 8 characters.</p><label for="new_password">New password</label><input id="new_password" type="password" name="password" minlength="8" maxlength="1024" required autocomplete="new-password"><label for="confirm_password">Confirm password</label><input id="confirm_password" type="password" name="confirm_password" minlength="8" maxlength="1024" required autocomplete="new-password"><label class="show-pass-row"><input id="show_password_toggle" type="checkbox" aria-controls="new_password confirm_password"> Show Password</label><button type="submit">Reset password</button>'
+        fields = f'<p>Use at least 8 characters.</p><label for="new_password">New password</label><input id="new_password" type="password" name="password" minlength="8" maxlength="1024" required autocomplete="new-password"><label for="confirm_password">Confirm password</label><input id="confirm_password" type="password" name="confirm_password" minlength="8" maxlength="1024" required autocomplete="new-password"><label class="show-pass-row"><input id="show_password_toggle" type="checkbox" aria-controls="new_password confirm_password"> Show Password</label><button type="submit">{title}</button>'
         try:
             init_database()
             with get_engine().connect() as conn:
-                exists = _find(conn, token, "reset") is not None
+                exists = _find(conn, token, purpose) is not None
             if not exists:
-                return page("Reset password", INVALID, form_html=""), 400
+                return page(title, INVALID, form_html=""), 400
             if request.method == "POST":
                 if not valid_csrf():
-                    return page("Reset password", "Please reload the page and try again.", form_html=fields), 400
+                    return page(title, "Please reload the page and try again.", form_html=fields), 400
                 password = request.form.get("password", "")
                 if len(password) < 8 or len(password) > 1024 or password != request.form.get("confirm_password"):
-                    return page("Reset password", "Use 8–1024 characters and make sure both passwords match.", form_html=fields), 400
-                if consume(get_engine(), token, "reset", password):
+                    return page(title, "Use 8–1024 characters and make sure both passwords match.", form_html=fields), 400
+                if consume(get_engine(), token, purpose, password):
                     session.clear()
-                    return page("Password reset", "Your password has been updated. Log in with your new password.", form_html="")
-                return page("Reset password", INVALID, form_html=""), 400
-            return page("Reset password", form_html=fields)
+                    return page("Password set" if purpose == "setup" else "Password reset", "Your password has been updated. Log in with your new password.", form_html="")
+                return page(title, INVALID, form_html=""), 400
+            return page(title, form_html=fields)
         except Exception:
             app.logger.warning("Password reset unavailable")
-            return page("Reset password", "We could not process this request. Please try again later.", form_html=""), 503
+            return page(title, "We could not process this request. Please try again later.", form_html=""), 503

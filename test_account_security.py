@@ -402,3 +402,114 @@ def test_thumbnail_backend_does_not_fetch_unknown_hosts(monkeypatch):
         "https://img.youtube.com/vi/sample/hqdefault.jpg"
     )
     fetch.assert_not_called()
+
+
+def test_complimentary_invitation_setup_and_expiration(security_db, monkeypatch, owner_link_token):
+    import auth_email
+
+    master_id = add_user(security_db, "master@example.com")
+    with security_db.begin() as conn:
+        conn.execute(text("UPDATE users SET role = 'owner' WHERE id = :id"), {"id": master_id})
+    owner = buttn.app.test_client()
+    assert redeem(owner, owner_link_token).status_code == 200
+    csrf_token = csrf(owner, "/admin")
+    ses = Mock()
+    monkeypatch.setattr(auth_email.boto3, "client", Mock(return_value=ses))
+
+    def invite():
+        return owner.post("/admin/complimentary/create", data={
+            "email": " Guest@example.com ", "duration": "30", "csrf_token": csrf_token,
+        })
+
+    ses.send_email.side_effect = OSError("Fixture delivery failure")
+    assert invite().status_code == 303
+    assert invite().status_code == 303
+    ses.send_email.assert_called_once()
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM account_email_tokens WHERE purpose = 'setup'")).scalar_one() == 0
+        pending_id = conn.execute(text("SELECT id FROM users WHERE email = 'guest@example.com'")).scalar_one()
+    ses.send_email.side_effect = None
+    assert owner.post(f"/admin/complimentary/{pending_id}", data={
+        "csrf_token": csrf_token, "action": "resend",
+    }).status_code == 303
+    assert ses.send_email.call_count == 2
+    message = ses.send_email.call_args.kwargs
+    assert message["Destination"]["ToAddresses"] == ["guest@example.com"]
+    setup = re.search(r"https://mybuttn.com(/account/setup-password\?token=[\w-]+)", message["Message"]["Body"]["Text"]["Data"])[1]
+
+    with security_db.begin() as conn:
+        guest_id = conn.execute(text("""
+            SELECT u.id FROM users u JOIN complimentary_pro cp ON cp.user_id = u.id
+            WHERE u.email = 'guest@example.com' AND NOT u.email_verified AND u.account_type = 'free'
+              AND cp.expires_at BETWEEN NOW() + INTERVAL '29 days' AND NOW() + INTERVAL '30 days'
+        """)).scalar_one()
+        conn.execute(text("INSERT INTO profiles (username, user_id) VALUES ('guest-profile', :id)"), {"id": guest_id})
+    assert buttn._db_profile_account_type("guest-profile") == "pro"
+    assert b"guest@example.com" not in owner.get("/admin").data
+    complimentary_page = owner.get("/admin?group=complimentary").data
+    assert b"guest@example.com" in complimentary_page and b"<dt>Paid</dt><dd>0</dd>" in complimentary_page
+
+    guest = buttn.app.test_client()
+    assert guest.get(setup.replace("/account/setup-password", "/reset-password")).status_code == 400
+    token = csrf(guest, setup)
+    assert guest.post(setup, data={"csrf_token": token, "password": PASSWORD,
+                                   "confirm_password": PASSWORD}).status_code == 200
+    assert guest.get(setup).status_code == 400
+    assert login(guest, "guest@example.com").location == "/account"
+    assert b"Upgrade to Pro" not in guest.get("/account").data
+
+    guest_csrf = csrf(guest, "/account")
+    assert guest.post("/admin/complimentary/create", data={"csrf_token": guest_csrf}).status_code == 403
+    assert guest.post(f"/admin/complimentary/{guest_id}", data={
+        "csrf_token": guest_csrf, "action": "grant", "duration": "lifetime",
+    }).status_code == 403
+
+    with security_db.begin() as conn:
+        conn.execute(text("UPDATE complimentary_pro SET expires_at = NOW() - INTERVAL '1 hour' WHERE user_id = :id"),
+                     {"id": guest_id})
+        assert conn.execute(text("SELECT COUNT(*) FROM buttn_stripe_subscriptions")).scalar_one() == 0
+    assert buttn._db_profile_account_type("guest-profile") == "free"
+    assert b"Upgrade to Pro" in guest.get("/account").data
+    assert buttn.app.test_client().get("/guest-profile").status_code == 200
+
+
+def test_owner_grant_extension_lifetime_and_revocation_preserve_paid_plan(
+    security_db, monkeypatch, owner_link_token,
+):
+    master_id = add_user(security_db, "master@example.com")
+    customer_id = add_user(security_db, "paid@example.com", plan="pro")
+    monkeypatch.setattr(buttn, "STRIPE_SECRET_KEY", "sk_test_fixture")
+    with security_db.begin() as conn:
+        conn.execute(text("UPDATE users SET role = 'owner' WHERE id = :id"), {"id": master_id})
+        conn.execute(text("""
+            INSERT INTO buttn_stripe_subscriptions
+            VALUES ('sub_fixture', :id, 'cus_fixture', FALSE, 'active', TRUE, NOW())
+        """), {"id": customer_id})
+    owner = buttn.app.test_client()
+    assert redeem(owner, owner_link_token).status_code == 200
+    csrf_token = csrf(owner, "/admin")
+
+    def change(action, duration=""):
+        return owner.post(f"/admin/complimentary/{customer_id}", data={
+            "action": action, "duration": duration, "csrf_token": csrf_token,
+        })
+
+    def expiry():
+        with security_db.connect() as conn:
+            return conn.execute(text("SELECT expires_at FROM complimentary_pro WHERE user_id = :id"),
+                                {"id": customer_id}).scalar_one()
+
+    assert change("grant", "7").status_code == 400
+    assert change("grant", "30").status_code == 303
+    first_expiry = expiry()
+    assert change("grant", "90").status_code == 303
+    assert (expiry() - first_expiry).days == 90
+    assert change("grant", "lifetime").status_code == 303
+    assert expiry() is None
+    assert change("revoke").status_code == 303
+    assert b"Revoked" in owner.get("/admin?group=complimentary").data
+    with security_db.connect() as conn:
+        assert conn.execute(text("SELECT account_type FROM users WHERE id = :id"),
+                            {"id": customer_id}).scalar_one() == "pro"
+        assert conn.execute(text("SELECT grants_pro FROM buttn_stripe_subscriptions")).scalar_one() is True
+    assert b"<dt>Paid</dt><dd>1</dd>" in owner.get("/admin").data

@@ -11,14 +11,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 PUBLIC_ENDPOINTS = {
     "static", "landing_page", "register", "login", "logout", "owner_access",
-    "verify_email", "resend_verification", "forgot_password", "reset_password",
+    "verify_email", "resend_verification", "forgot_password", "reset_password", "setup_password",
     "buttn_contact_page", "buttn_public_profile", "buttn_public_profile_root",
     "buttn_test_alias", "buttn_track_link_click", "buttn_submit_lead",
     "stripe_webhook",
 }
 EMAIL_CSRF_ENDPOINTS = {
     "register", "login", "verify_email", "resend_verification",
-    "forgot_password", "reset_password",
+    "forgot_password", "reset_password", "setup_password",
 }
 USER_FIELDS = "id, email, password_hash, email_verified, role, suspended_at, session_version"
 
@@ -39,9 +39,16 @@ def migrate(conn):
             id BIGSERIAL PRIMARY KEY,
             actor_id INTEGER NOT NULL,
             target_id INTEGER NOT NULL,
-            action TEXT NOT NULL CHECK (action IN ('provision_owner', 'suspend', 'reactivate')),
+            action TEXT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
+    """))
+    conn.execute(text("""
+        ALTER TABLE admin_audit_log DROP CONSTRAINT IF EXISTS admin_audit_log_action_check,
+            ADD CONSTRAINT admin_audit_log_action_check CHECK (action IN (
+                'provision_owner', 'suspend', 'reactivate', 'complimentary_create',
+                'complimentary_grant', 'complimentary_revoke'
+            ))
     """))
 
 
@@ -164,7 +171,8 @@ def install(app, get_engine):
 
         if endpoint not in PUBLIC_ENDPOINTS and g.account is None:
             return redirect("/login", code=303)
-        if (endpoint in {"admin_dashboard", "admin_account_status", "db_status", "generate_test_lab"}
+        if (endpoint in {"admin_dashboard", "admin_account_status", "admin_complimentary_create",
+                         "admin_complimentary_manage", "db_status", "generate_test_lab"}
                 and not is_owner()):
             abort(403)
         if (request.method not in {"GET", "HEAD", "OPTIONS"}
