@@ -518,3 +518,61 @@ def test_owner_grant_extension_lifetime_and_revocation_preserve_paid_plan(
                             {"id": customer_id}).scalar_one() == "pro"
         assert conn.execute(text("SELECT grants_pro FROM buttn_stripe_subscriptions")).scalar_one() is True
     assert b"<dt>Paid</dt><dd>1</dd>" in owner.get("/admin").data
+
+
+@pytest.mark.parametrize("role", ["owner", "customer"])
+def test_qr_setup_keeps_signed_in_account_and_artwork(security_db, monkeypatch, owner_link_token, role):
+    from PIL import Image
+
+    client = buttn.app.test_client()
+    email = f"{role}@example.com"
+    user_id = add_user(security_db, email)
+    if role == "owner":
+        monkeypatch.setenv("BUTTN_OWNER_EMAIL", email)
+        assert redeem(client, owner_link_token).json["redirect"] == "/admin"
+        assert client.get("/admin").status_code == 200
+    else:
+        assert login(client, email).location == "/account"
+
+    def field(page, name):
+        return re.search(rf'name="{name}"[^>]*value="([^"]+)"', page.get_data(as_text=True))[1]
+
+    logo = BytesIO()
+    Image.new("RGB", (44, 28), "red").save(logo, "PNG")
+    logo.seek(0)
+    generated = client.post("/generate", data={
+        "csrf_token": csrf(client, "/generate"), "data": "https://example.com",
+        "artfile": (logo, "logo.png"), "qr_style": "artistic",
+        "bg_override": "#334455", "bg_manual_override": "1",
+    })
+    assert b'formaction="/buttn/start/test"' in generated.data
+    keys = ("csrf_token", "art_data", "bg_override")
+    setup = client.post("/buttn/start/test", content_type="multipart/form-data",
+                        data={key: field(generated, key) for key in keys})
+    assert setup.status_code == 200
+    assert b'action="/account/create-profile"' in setup.data
+    assert b"Create or access your BUTTN account" not in setup.data
+    for path in ("/login", "/register", "/forgot-password", "/resend-verification"):
+        assert f'href="{path}"'.encode() not in setup.data
+    data = {key: field(setup, key) for key in keys}
+    assert data["art_data"] and data["art_data"] == field(generated, "art_data")
+    assert f'data:image/png;base64,{data["art_data"]}'.encode() in setup.data
+    assert data["bg_override"] == "#334455"
+    username = f"{role}-sample"
+    data.update(profile_name="Sample", username=username)
+    created = client.post("/account/create-profile", data=data, content_type="multipart/form-data")
+    assert created.location == f"/buttn/edit/{username}"
+    editor = client.get(created.location)
+    assert b'id="live_buttn_preview"' in editor.data
+    assert data["art_data"].encode() in editor.data
+    saved = client.post(created.location, data={
+        "csrf_token": field(editor, "csrf_token"), "name": "Edited", "header_bg_color": data["bg_override"],
+    })
+    assert saved.location == f"/{username}"
+    assert b"Edited" in client.get(saved.location).data
+    with security_db.connect() as conn:
+        assert conn.execute(text("""
+            SELECT user_id, logo_b64, header_bg_color FROM profiles WHERE username = :username
+        """), {"username": username}).one() == (user_id, data["art_data"], "#334455")
+    if role == "owner":
+        assert client.get("/admin").status_code == 200

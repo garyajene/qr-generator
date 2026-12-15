@@ -1,4 +1,4 @@
-from flask import Flask, abort, g, request, redirect, session, Response
+from flask import Flask, abort, g, request, redirect, render_template, session, Response
 from io import BytesIO, StringIO
 import csv
 import base64
@@ -5680,15 +5680,12 @@ def buttn_start_from_qr(username):
 
     draft = {}
     _apply_qr_setup_artwork(draft)
-    return _auth_page("Create your BUTTN profile", form_html=f"""
-        <div><label for="setup_name">Profile name</label>
-        <input id="setup_name" name="profile_name" required>
-        <label for="setup_username">BUTTN URL</label>
-        <input id="setup_username" name="username" required>
-        <input type="hidden" name="art_data" value="{draft.get('logo_b64', '')}">
-        <input type="hidden" name="bg_override" value="{draft.get('header_bg_color', '')}">
-        <button type="submit" formaction="/account/create-profile" formenctype="multipart/form-data">Create profile</button></div>
-    """)
+    return render_template(
+        "profile_setup.html",
+        csrf_field=auth_email.csrf_field(),
+        logo_b64=draft.get("logo_b64", ""),
+        header_color=draft.get("header_bg_color", ""),
+    )
 
 
 @app.route("/buttn/<username>")

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create your BUTTN profile</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 16px; background: #f4f5f7; color: #171717; font: 16px/1.5 Arial, sans-serif; }
+    main { max-width: 480px; margin: 3vh auto; padding: clamp(20px, 5vw, 36px); background: white; border: 1px solid #dedfe2; border-radius: 20px; }
+    h1 { margin: 24px 0 8px; font-size: 1.65rem; line-height: 1.2; }
+    p { margin: 0 0 20px; color: #50535a; }
+    .art { display: grid; place-items: center; border-radius: 12px; padding: 16px; background: var(--header, #f4f5f7); }
+    .art img { max-width: 100%; max-height: 100px; }
+    label { display: block; margin: 18px 0 6px; font-weight: bold; }
+    input, button, .url { width: 100%; min-width: 0; border-radius: 10px; font: inherit; }
+    input, .url { padding: 12px; border: 1px solid #a7aab0; }
+    .url { display: flex; align-items: center; padding: 0 0 0 12px; color: #50535a; }
+    .url input { border: none; padding-left: 2px; }
+    button { margin: 24px 0; padding: 14px; background: #151515; color: white; border: none; font-weight: bold; cursor: pointer; }
+    nav { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+    a { color: inherit; font-size: .9rem; text-underline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="{{ url_for('static', filename='buttn_logo_blk.png') }}" width="142" alt="BUTTN">
+    <h1>Create your BUTTN profile</h1>
+    <p>Choose a name and public URL. You can add your contact details and links in the editor.</p>
+    {% if logo_b64 %}
+    <div class="art"{% if header_color %} style="--header: {{ header_color }}"{% endif %}>
+      <img src="data:image/png;base64,{{ logo_b64 }}" alt="Profile logo from your QR artwork">
+    </div>
+    {% endif %}
+    <form method="post" action="{{ url_for('account_create_profile') }}" enctype="multipart/form-data">
+      {{ csrf_field | safe }}
+      <input type="hidden" name="art_data" value="{{ logo_b64 }}">
+      <input type="hidden" name="bg_override" value="{{ header_color }}">
+      <label for="setup_name">Profile name</label>
+      <input id="setup_name" name="profile_name" required>
+      <label for="setup_username">BUTTN URL</label>
+      <div class="url">
+        <span id="prefix">mybuttn.com/</span>
+        <input id="setup_username" name="username" aria-describedby="prefix" autocapitalize="none" spellcheck="false" required>
+      </div>
+      <button type="submit">Create profile and open editor</button>
+    </form>
+    <nav aria-label="Profile setup">
+      <a href="/generate">Back to QR Generator</a>
+      <a href="/account">My Account</a>
+    </nav>
+  </main>
+</body>
+</html>
