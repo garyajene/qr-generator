@@ -34,14 +34,16 @@
     {% endif %}
     <form method="post" action="{{ url_for('account_create_profile') }}" enctype="multipart/form-data">
       {{ csrf_field | safe }}
+      <input type="hidden" name="from_qr_setup" value="1">
+      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
       <input type="hidden" name="art_data" value="{{ logo_b64 }}">
       <input type="hidden" name="bg_override" value="{{ header_color }}">
       <label for="setup_name">Profile name</label>
-      <input id="setup_name" name="profile_name" required>
+      <input id="setup_name" name="profile_name" value="{{ profile_name }}" required>
       <label for="setup_username">BUTTN URL</label>
       <div class="url">
         <span id="prefix">mybuttn.com/</span>
-        <input id="setup_username" name="username" aria-describedby="prefix" autocapitalize="none" spellcheck="false" required>
+        <input id="setup_username" name="username" value="{{ username }}" aria-describedby="prefix" autocapitalize="none" spellcheck="false" required>
       </div>
       <button type="submit">Create profile and open editor</button>
     </form>
