@@ -1304,6 +1304,7 @@ def render_page(
     bg_override_value="",
     current_bg_hex="#ffffff",
     qr_style="artistic",
+    setup_logo="",
 ):
     safe_data_value = html.escape(data_value or "")
     safe_art_data_b64 = html.escape(art_data_b64 or "")
@@ -1315,6 +1316,15 @@ def render_page(
 
     artistic_selected = "active" if safe_qr_style == "artistic" else ""
     simple_selected = "active" if safe_qr_style == "simple" else ""
+
+    # Submit only this result's profile-sized artwork, never the full regeneration payload.
+    setup_form = f"""
+    <form id="qr-setup" action="/buttn/start/test" method="post" enctype="multipart/form-data" autocomplete="off">
+        {auth_email.csrf_field()}
+        <input type="hidden" name="art_data" value="{html.escape(setup_logo)}">
+        <input type="hidden" name="bg_override" value="{safe_bg_override_value or safe_current_bg_hex}">
+    </form>
+    """ if qr_img_b64 else ""
 
     return f"""
 <!doctype html>
@@ -1820,7 +1830,7 @@ button {{
         <img id="preview" />
     </div>
     <input type="file" id="artfile" name="artfile" accept="image/*" style="display:none">
-    <input type="hidden" name="art_data" id="art_data" value="{safe_art_data_b64}">
+    <input type="hidden" name="art_data" id="art_data" autocomplete="off" value="{safe_art_data_b64}">
 
     <br>
     <button type="submit" name="generate_action" value="generate">Generate</button>
@@ -1832,7 +1842,7 @@ button {{
                 <div class="result-block">
                     <h2>Generated QR</h2>
                     <img class="generated-qr" src="data:image/png;base64,{qr_img_b64}" alt="Click the QR image to sample a color.">
-                    <button type="submit" formaction="/buttn/start/test" formmethod="post" formenctype="multipart/form-data" class="continue-buttn-setup">Continue to BUTTN Setup</button>
+                    <button type="submit" form="qr-setup" class="continue-buttn-setup">Continue to BUTTN Setup</button>
                 </div>
             </div>
         ''' if qr_img_b64 else ''}
@@ -1946,8 +1956,14 @@ button {{
         ''' if qr_img_b64 else ''}
     </div>
 </form>
+{setup_form}
 
 <script>
+document.getElementById("qr-setup")?.addEventListener("submit", event => {{
+    const bg = document.getElementById("bg_override");
+    if (bg) event.currentTarget.elements.bg_override.value = bg.value;
+}});
+
 function selectQRStyle(style) {{
     const qrStyleInput = document.getElementById("qr_style");
     const lastRenderedStyleInput = document.getElementById("last_rendered_qr_style");
@@ -2005,15 +2021,8 @@ function loadFileIntoPreview(file) {{
     preview.style.display = "block";
     droptext.style.display = "none";
 
-    const reader = new FileReader();
-    reader.onload = function(e) {{
-        const result = e.target.result || "";
-        const parts = result.split(",");
-        if (parts.length === 2) {{
-            artDataInput.value = parts[1];
-        }}
-    }};
-    reader.readAsDataURL(file);
+    // The file input already submits the new upload. Discard any previous source.
+    artDataInput.value = "";
 }}
 
 fileInput.onchange = () => {{
@@ -4248,12 +4257,17 @@ def account_create_profile():
     profile_name = (request.form.get("profile_name") or "").strip()
     username = _normalize_buttn_url(request.form.get("username") or "")
 
+    def creation_error(message):
+        if request.form.get("from_qr_setup") == "1":
+            return _render_qr_setup(message)
+        return _dashboard_page(url_message=message)
+
     if not profile_name:
-        return _dashboard_page(url_message="Please enter a profile name.")
+        return creation_error("Please enter a profile name.")
     if not username:
-        return _dashboard_page(url_message="Please enter a valid BUTTN URL.")
+        return creation_error("Please enter a valid BUTTN URL.")
     if _is_buttn_url_taken(username):
-        return _dashboard_page(url_message="That BUTTN URL is already taken.")
+        return creation_error("That BUTTN URL is already taken.")
     if not account_security.is_owner() and _user_profile_count(user_id) >= MAX_ACCOUNT_PROFILES:
         return _dashboard_page(url_message="You have reached the 10 profile limit for this account.")
 
@@ -4276,7 +4290,7 @@ def account_create_profile():
     profile["spotlight_media_shape"] = "vertical"
     _apply_qr_setup_artwork(profile)
     if not _save_db_profile(username, profile, user_id, create_only=True):
-        return _dashboard_page(url_message="Profile could not be created. Try another BUTTN URL.")
+        return creation_error("Profile could not be created. Try another BUTTN URL.")
     return redirect(f"/buttn/edit/{username}", code=303)
 
 def render_generate_test_page(
@@ -4480,6 +4494,7 @@ def generate_test_lab():
 
 @app.route("/generate", methods=["GET", "POST"])
 def home():
+    setup_logo = ""
     qr_b64 = None
     card_mockup_b64 = None
     dome_mockup_b64 = None
@@ -4510,7 +4525,9 @@ def home():
         art_file = request.files.get("artfile")
         original_art = fetch_uploaded_image(art_file)
 
-        if original_art is None and art_data_b64:
+        if art_file and art_file.filename:
+            art_data_b64 = ""
+        elif art_data_b64:
             original_art = fetch_image_from_hidden_b64(art_data_b64)
 
         if qr_style not in ("simple", "artistic"):
@@ -4545,8 +4562,10 @@ def home():
 
             if original_art is not None:
                 art_data_b64 = image_to_base64(original_art)
+                setup_logo = _profile_logo_data(original_art)
 
     return render_page(
+        setup_logo=setup_logo,
         qr_img_b64=qr_b64,
         card_mockup_b64=card_mockup_b64,
         dome_mockup_b64=dome_mockup_b64,
@@ -5647,13 +5666,17 @@ function copyText(value) {{
 """
 
 
+def _profile_logo_data(image):
+    image.thumbnail((600, 600), Image.LANCZOS)
+    return image_to_base64(image)
+
+
 def _apply_qr_setup_artwork(profile):
     logo_img = fetch_uploaded_image(request.files.get("artfile"))
     if logo_img is None:
         logo_img = fetch_image_from_hidden_b64((request.form.get("art_data") or "").strip())
     if logo_img is not None:
-        logo_img.thumbnail((600, 600), Image.LANCZOS)
-        profile["logo_b64"] = image_to_base64(logo_img)
+        profile["logo_b64"] = _profile_logo_data(logo_img)
     parsed_bg = parse_hex_color(request.form.get("bg_override"))
     if parsed_bg is not None:
         profile["header_bg_color"] = rgb_to_hex(parsed_bg)
@@ -5678,10 +5701,17 @@ def buttn_start_from_qr(username):
     if request.method in {"GET", "HEAD"}:
         return redirect("/account", code=303)
 
+    return _render_qr_setup()
+
+
+def _render_qr_setup(error=""):
     draft = {}
     _apply_qr_setup_artwork(draft)
     return render_template(
         "profile_setup.html",
+        error=error,
+        profile_name=request.form.get("profile_name", ""),
+        username=request.form.get("username", ""),
         csrf_field=auth_email.csrf_field(),
         logo_b64=draft.get("logo_b64", ""),
         header_color=draft.get("header_bg_color", ""),
@@ -6192,8 +6222,7 @@ def buttn_edit_profile(username):
 
         logo = fetch_uploaded_image(request.files.get("logo_file"))
         if logo is not None:
-            logo.thumbnail((600, 600), Image.LANCZOS)
-            profile["logo_b64"] = image_to_base64(logo)
+            profile["logo_b64"] = _profile_logo_data(logo)
 
         header_img = fetch_uploaded_image(request.files.get("header_image_file"))
         if header_img is not None:
@@ -6374,7 +6403,9 @@ body[data-plan-preview="free"] .free-preview-note {{ display:block; }}
         <div class="field"><label>Title / Company</label><input id="title_input" type="text" name="title" value="{val('title')}"></div>
         <div class="field"><label>Phone</label><input id="phone_input" type="tel" name="phone" value="{val('phone')}"></div>
         <div class="field"><label>Email</label><input id="email_input" type="email" name="email" value="{val('email')}"></div>
-        <div class="field"><label>Change Logo</label><input id="logo_file_input" type="file" name="logo_file" accept="image/*"><div class="small-help">This logo carries over from the QR generator. Upload here only if you want to change it.</div></div>
+        <div class="field"><label for="logo_file_input">Change Logo</label>
+        <img id="current_profile_logo" alt="Current profile logo" width="64" height="64" style="object-fit:contain" {('src="data:image/png;base64,' + val("logo_b64") + '"') if profile.get("logo_b64") else 'hidden'}>
+        <input id="logo_file_input" type="file" name="logo_file" accept="image/*"><div class="small-help">This logo carries over from the QR generator. Upload here only if you want to change it.</div></div>
       </div>
       <div class="panel">
         <h2>Top Background</h2>
@@ -6928,7 +6959,18 @@ const headerInput = getEl("header_image_file_input");
 const spotlightImageInput = getEl("spotlight_image_file_input");
 const clearSpotlightImageInput = getEl("clear_spotlight_image_input");
 const clearSpotlightImageBtn = getEl("clear_spotlight_image_btn");
-if (logoInput) logoInput.addEventListener("change", function() {{ readImageFile(logoInput, function(data) {{ liveLogoData = data; }}); }});
+if (logoInput) logoInput.addEventListener("change", function() {{
+    const file = logoInput.files[0];
+    const thumbnail = getEl("current_profile_logo");
+    function updateLogo(data) {{
+        if (file !== logoInput.files[0]) return;
+        liveLogoData = data;
+        thumbnail.hidden = !data;
+        thumbnail.src = data ? "data:image/png;base64," + data : "";
+    }}
+    if (file) readImageFile(logoInput, updateLogo);
+    else {{ updateLogo(existingLogoData); renderLivePreview(); }}
+}});
 if (headerInput) headerInput.addEventListener("change", function() {{ readImageFile(headerInput, function(data) {{ liveHeaderImageData = data; }}); }});
 if (spotlightImageInput) spotlightImageInput.addEventListener("change", function() {{
     if (clearSpotlightImageInput) clearSpotlightImageInput.value = "0";
