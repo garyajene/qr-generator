@@ -39,8 +39,11 @@ def test_homepage_kit_destinations_and_assets(monkeypatch):
         assert f'id="{target}"' in pricing
     for target in re.findall(r'href="#([^"]+)"', home):
         assert f'id="{target}"' in home
-    assert home.count("$39.99") == home.count("$49.99") == 2
-    assert home.count("Introductory price") == 4
+    assert home.count("$39.99") == home.count("$49.99") == 1
+    assert home.count("Introductory price") == 2
+    hero = home.split('<section class="hero tint">')[1].split('</section>')[0]
+    assert "$" not in hero
+    assert hero.index("hero-red.webp") < hero.index("hero.webp")
     for path in re.findall(r'(?:src|href)="(/static/[^"]+)"', home):
         assert client.get(unquote(path)).status_code == 200, path
 
