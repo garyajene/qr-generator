@@ -38,7 +38,7 @@
     <div class="heading"><h2>BUTTN Products</h2><span>Tap &nbsp; · &nbsp; Scan &nbsp; · &nbsp; Share</span></div>
     <div class="products">
     {% for key,name,price,image,description in products %}
-      <article class="product {{ key }}">
+      <article class="product {{ key }}" id="product-{{ key }}">
         {% if key == 'classic' %}<strong class="badge">Best value</strong>{% endif %}
         <div class="photo"><img src="{{ url_for('static', filename=image) }}" alt="{{ name }}"></div>
         <h3>{{ name }}</h3>

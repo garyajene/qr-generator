@@ -643,3 +643,9 @@ def test_pricing_navigation_for_existing_account(security_db):
     assert b'href="/account"' in page.data
     assert b'href="/register"' not in page.data
     assert b'href="/login"' not in page.data
+    home = client.get("/")
+    assert home.status_code == 200
+    assert b'href="/account"' in home.data
+    assert b'href="/generate"' in home.data
+    assert b'href="/pricing"' in home.data
+    assert b'href="/register"' not in home.data

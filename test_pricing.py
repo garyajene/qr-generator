@@ -23,5 +23,33 @@ def test_pricing_is_public_and_uses_existing_assets(monkeypatch):
     assert app._is_buttn_url_taken("pricing")
     home = client.get("/").data
     assert b"Products + Pricing" not in home
-    assert b'href="/pricing">Pricing</a>' in home
+    assert b'href="/pricing">Products &amp; Pricing</a>' in home
     assert client.get("/generate").location == "/login"
+
+
+def test_homepage_kit_destinations_and_assets(monkeypatch):
+    monkeypatch.setattr(app, "engine", None)
+    client = app.app.test_client()
+    home = client.get("/").get_data(as_text=True)
+    pricing = client.get("/pricing").get_data(as_text=True)
+    for path in ("/register", "/login", "/generate", "/pricing"):
+        assert f'href="{path}"' in home
+    for target in ("product-classic", "product-custom", "products"):
+        assert f'href="/pricing#{target}"' in home
+        assert f'id="{target}"' in pricing
+    for target in re.findall(r'href="#([^"]+)"', home):
+        assert f'id="{target}"' in home
+    assert home.count("$39.99") == home.count("$49.99") == 2
+    assert home.count("Introductory price") == 4
+    for path in re.findall(r'(?:src|href)="(/static/[^"]+)"', home):
+        assert client.get(unquote(path)).status_code == 200, path
+
+
+def test_home_uses_campaign_files_when_present(monkeypatch):
+    monkeypatch.setattr(app, "engine", None)
+    photos = {slot: f"landing/{slot}.webp" for slot in ("hero", "profile", "streetwear", "kits")}
+    monkeypatch.setattr(app, "HOME_PHOTOS", photos)
+    home = app.app.test_client().get("/").get_data(as_text=True)
+    assert '/static/landing/black_button_logo.svg' in home
+    for path in photos.values():
+        assert f'src="/static/{path}"' in home
