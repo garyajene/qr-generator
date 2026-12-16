@@ -2821,6 +2821,7 @@ h1 {{
         <a class="brand" href="/" aria-label="BUTTN Home">{_buttn_logo_html("black", "buttn-landing-logo")}</a>
         <nav class="nav-links">
             <a class="nav-pill" href="/login">Log In</a>
+            <a class="nav-pill" href="/pricing">Pricing</a>
             <a class="nav-pill" href="/generate">QR Generator</a>
             {nav_cta}
         </nav>

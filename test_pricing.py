@@ -21,5 +21,7 @@ def test_pricing_is_public_and_uses_existing_assets(monkeypatch):
     for asset in set(re.findall(r'(?:src|href)="(/static/[^"]+)"', html)):
         assert client.get(unquote(asset)).status_code == 200, asset
     assert app._is_buttn_url_taken("pricing")
-    assert b"Products + Pricing" not in client.get("/").data
+    home = client.get("/").data
+    assert b"Products + Pricing" not in home
+    assert b'href="/pricing">Pricing</a>' in home
     assert client.get("/generate").location == "/login"
