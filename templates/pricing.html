@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Products + Pricing | BUTTN</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='pricing.css') }}">
+</head>
+<body>
+{% set kit = 'landing/buttn digital business card set.jpg' %}
+{# Temporary product views use the official set photo until nfc-card.webp and nfc-wristband.webp arrive. #}
+{% set products = [
+  ('card','NFC Business Card','$24.99',kit,'Share your profile with a tap or a QR scan.'),
+  ('band','NFC Wristband','$24.99',kit,'Wear your profile on your wrist and share it with a tap.'),
+  ('dome','NFC Dome Sticker','$19.99','landing/b_buttn-dome.png','Stick it on a phone case, laptop or counter for easy sharing.'),
+  ('classic','Classic Kit','$39.99',kit,'Get the black card, wristband and dome sticker together.'),
+  ('custom','Custom Kit','$49.99','landing/buttn_digital_business_card_hero_2.webp','Custom QR artwork on the black card and dome sticker. The black wristband stays unchanged.')
+] %}
+{% set shared = ['NFC and QR sharing','Personal BUTTN URL','Contact download','Custom logo','Basic colors','Custom QR generator'] %}
+{% set extras = ['Advanced colors','Custom background images','Remove BUTTN branding','Payment links','Featured product drops','Featured announcements','Embedded video','Automatic video thumbnails','Video autoplay','Lead collection','Contact database','CSV lead export','Profile analytics','Individual link analytics'] %}
+{% macro logo(color) -%}
+<img class="brand" src="{{ url_for('static',filename='buttn_logo_' ~ color ~ '.png') }}" alt="BUTTN">
+{%- endmacro %}
+<header>
+  <div class="bar wrap">
+    <a href="/" aria-label="BUTTN home">{{ logo('wht') }}</a>
+    <nav aria-label="On this page">
+      <a href="#products">Products</a><a href="#plans">Pricing</a><a href="#profiles">Profiles</a>
+    </nav>
+    <a class="login" href="{{ '/account' if signed_in else '/login' }}">{{ 'My Account' if signed_in else 'Login' }}</a>
+  </div>
+  <h1>Products + Pricing</h1>
+  <p>Choose your BUTTN hardware. Pick your profile plan. Start sharing instantly.</p>
+</header>
+<main>
+<div class="wrap">
+  <section id="products">
+    <div class="heading"><h2>BUTTN Products</h2><span>Tap &nbsp; · &nbsp; Scan &nbsp; · &nbsp; Share</span></div>
+    <div class="products">
+    {% for key,name,price,image,description in products %}
+      <article class="product {{ key }}">
+        {% if key == 'classic' %}<strong class="badge">Best value</strong>{% endif %}
+        <div class="photo"><img src="{{ url_for('static', filename=image) }}" alt="{{ name }}"></div>
+        <h3>{{ name }}</h3>
+        <p>{{ description }}</p>
+        {% if key in ['classic','custom'] %}<small>Introductory price</small>{% endif %}
+        <button class="pill" type="button" aria-haspopup="dialog" aria-label="View {{ name }} details, {{ price }}" data-dialog="{{ key }}">{{ price }}</button>
+        <dialog id="{{ key }}" aria-labelledby="{{ key }}-title">
+          <form method="dialog"><button aria-label="Close details">×</button></form>
+          <img src="{{ url_for('static', filename=image) }}" alt="{{ 'Classic Kit including the ' if key in ['card','band'] else '' }}{{ name }}">
+          <h3 id="{{ key }}-title">{{ name }}</h3>
+          <p>{{ description }}</p>
+          <strong>{{ 'Introductory price ' if key in ['classic','custom'] else '' }}{{ price }}</strong>
+          <p>Hardware is sold separately. You can use either profile plan with this product.</p>
+          <a class="pill green" href="#plans">Compare plans</a>
+        </dialog>
+      </article>
+    {% endfor %}
+    </div>
+  </section>
+  <section id="plans">
+    <h2>BUTTN Profile Plans</h2>
+    <div class="plans">
+    {% for name,price,summary,items in [
+      ('Free','$0','Get started with the essentials.', ['1 digital profile','5 website and social links','NFC and QR sharing','Personal BUTTN URL','Contact download','Custom logo and basic colors','Custom QR generator']),
+      ('Pro','$4.99/month','Start with a 30-day Pro trial.', ['10 digital profiles','15 website and social links','Everything in Free','Advanced colors and background images','Remove BUTTN branding','Payment links, featured drops and video','Lead collection and analytics'])
+    ] %}
+      <article class="plan {{ name|lower }}">
+        <div class="plan-head">
+          <div><h3>{{ name }}</h3><p>{{ summary }}</p></div>
+          <div class="price"><b>{{ price }}</b>{% if name == 'Pro' %}<small>or $49.99/year</small>{% endif %}</div>
+        </div>
+        <ul>{% for item in items %}<li>{{ item }}</li>{% endfor %}</ul>
+        <a class="pill" href="{{ '/account' if signed_in else '/register' }}">{{ ('My Account' if signed_in else 'Start Free') if name == 'Free' else ('Manage plan' if signed_in else 'Try Pro free') }}</a>
+      </article>
+    {% endfor %}
+    </div>
+    <p class="note">Hardware sold separately.</p>
+    <details>
+      <summary>Compare all features</summary>
+      <table aria-label="BUTTN Free and Pro features">
+        <thead><tr><th scope="col">Feature</th><th scope="col">Free</th><th scope="col">Pro</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Digital profiles</th><td>1</td><td>10</td></tr>
+          <tr><th scope="row">Website and social links</th><td>5</td><td>15</td></tr>
+          {% for feature in shared + extras %}<tr><th scope="row">{{ feature }}</th><td>{{ 'Yes' if feature in shared else 'No' }}</td><td>Yes</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </details>
+  </section>
+  <section id="profiles">
+    {# Existing BUTTN profile photograph stands in for profile-promo.webp. #}
+    <img class="promo" loading="lazy" src="{{ url_for('static',filename='Buttn_digital_card_page.png.webp') }}" alt="BUTTN profile on a phone showing contact and social links">
+    <div>
+      <h2>Your BUTTN Profile</h2>
+      <p>One branded page for your links, payments, content and contact information.</p>
+      <div class="benefits">
+      {% for symbol,title,copy in [
+        ('cashapp','Payment links','Get paid from your profile.'),
+        ('instagram','Social links','Bring your social accounts together.'),
+        ('store','Featured drops','Show your latest product or video.'),
+        ('phone','Contact info','Let people call or save your details.'),
+        ('email','Lead collection','Collect names, emails and phone numbers.'),
+        ('website','QR + NFC sharing','Open your profile with a tap or scan.')
+      ] %}
+        <div><span aria-hidden="true">{{ icon(symbol)|safe }}</span><div><h3>{{ title }}</h3>{{ copy }}</div></div>
+      {% endfor %}
+      </div>
+    </div>
+  </section>
+  <footer>
+    <a href="/">{{ logo('blk') }}</a>
+    <div><img src="{{ url_for('static',filename=kit) }}" alt=""><div><strong>Physical Product</strong>Tap or scan your card, wristband or dome sticker.</div></div>
+    <b>+</b>
+    <div><img src="{{ url_for('static',filename='Buttn_Digital_Business_Card_and_link_in_bio.webp.webp') }}" alt="BUTTN profile with social and payment links"><div><strong>Digital Profile</strong>Share your links, contact details and more.</div></div>
+  </footer>
+</div>
+</main>
+<script>
+  document.querySelectorAll('[data-dialog]').forEach(button => {
+    const dialog = document.getElementById(button.dataset.dialog);
+    button.addEventListener('click', () => dialog.showModal());
+    dialog.querySelector('a').addEventListener('click', () => dialog.close());
+  });
+</script>
+</body>
+</html>

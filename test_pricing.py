@@ -1,0 +1,25 @@
+"""Public pricing page and account navigation."""
+import re
+from urllib.parse import unquote
+
+import app
+
+
+def test_pricing_is_public_and_uses_existing_assets(monkeypatch):
+    monkeypatch.setattr(app, "engine", None)
+    client = app.app.test_client()
+    page = client.get("/pricing")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert 'href="/login"' in html and html.count('href="/register"') == 2
+    assert html.count('class="product ') == 5
+    assert html.count('<th scope="row">') == 22
+    assert html.count("<td>No</td>") == 14
+    assert "30-day Pro trial" in html
+    for price in ("$24.99", "$19.99", "$39.99", "$49.99", "$4.99/month", "$49.99/year"):
+        assert price in html
+    for asset in set(re.findall(r'(?:src|href)="(/static/[^"]+)"', html)):
+        assert client.get(unquote(asset)).status_code == 200, asset
+    assert app._is_buttn_url_taken("pricing")
+    assert b"Products + Pricing" not in client.get("/").data
+    assert client.get("/generate").location == "/login"
