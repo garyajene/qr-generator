@@ -3,7 +3,7 @@ body { margin: 0; font: 16px/1.32 Arial, sans-serif; color: #101011; background:
 a { color: inherit; text-decoration: none }
 img { display: block; width: 100% }
 .wrap { max-width: 1320px; margin: auto; padding-inline: clamp(20px, 4.5vw, 64px) }
-.top-nav, nav, .actions, .prices { display: flex; align-items: center }
+.top-nav, nav, .actions { display: flex; align-items: center }
 .top-nav { min-height: 78px; justify-content: space-between; gap: 20px; padding-block: 14px }
 .brand img { width: 124px }
 nav { gap: clamp(16px, 2.1vw, 34px); font-size: 14px; font-weight: 700 }
@@ -22,11 +22,18 @@ h2 { font-size: clamp(38px, 4.7vw, 62px) }
 p { font-size: clamp(17px, 1.85vw, 25px); margin-top: 20px; max-width: 34ch }
 .hero p { font-size: clamp(16px, 1.67vw, 22px); max-width: 32ch }
 .hero .subtitle { font-size: clamp(15px, 1.48vw, 20px); max-width: none; color: #424044; margin-top: 14px }
-.prices { margin-block: clamp(22px, 2.6vw, 36px); font-weight: 700; font-size: clamp(16px, 1.55vw, 21px) }
-.prices > div + div { padding-left: 7%; margin-left: 7%; border-left: 1px solid #aaa }
-.prices strong { display: block; font-size: 1.7em; letter-spacing: -.05em; line-height: 1.1 }
 small { display: block; font-weight: 400; color: #534f50; font-size: 13px; margin-top: 4px }
-.actions { gap: 13px }
+.actions { gap: 13px; margin-top: clamp(22px, 2.6vw, 36px) }
+.kit-slides { display: grid; grid-template-columns: 100%; align-items: center }
+.kit-slides img { grid-area: 1 / 1; height: auto }
+.kit-slides [aria-hidden="true"] { opacity: 0 }
+.hero-red { width: 140%; margin-left: -40%; mask-image: linear-gradient(to right, transparent, black 40%) }
+.kit-controls:not([hidden]) { display: flex; justify-content: center; align-items: center; gap: 14px; padding-block: 8px; font: bold 13px Arial }
+.kit-controls button { width: 44px; height: 44px; border: 1px solid #0003; border-radius: 50%; background: white; color: #111; font: 28px/1 Arial; cursor: pointer }
+.kit-controls button:hover { background: #111; color: white }
+@media (prefers-reduced-motion: no-preference) {
+  .kit-slides img { transition: opacity .35s ease }
+}
 .btn { display: inline-flex; justify-content: center; align-items: center; background: #101010; color: white; border: 2px solid #101010; font-weight: 700; min-height: clamp(46px, 4.5vw, 58px); font-size: clamp(15px, 1.5vw, 20px); border-radius: 10px; padding: 10px clamp(16px, 2.3vw, 32px) }
 .outline { background: transparent; color: #101010 }
 .btn:hover,.nav-primary:hover,.menu:hover { color: white; background: #373738; text-decoration: none }
@@ -66,12 +73,12 @@ article .btn { width: 100%; margin-top: auto }
   .split, .hero .split, #brands .split, #kits { grid-template-columns: 1fr; gap: 24px; padding: 28px 6% }
   .hero .split { padding-top: 36px; padding-bottom: 0 }
   nav { align-items: stretch; flex-direction: column; text-align: center }
+  .hero-red { width: 160%; margin-left: -60% }
   .hero-photo { width: 114%; margin-left: -7%; mask-image: linear-gradient(transparent, black 12%) }
   h1 { font-size: clamp(48px, 11vw, 64px) }
   h2, #brands h2 { font-size: clamp(32px, 7.6vw, 46px) }
   .hero p { max-width: 35ch }
   .actions .btn { flex: 1; padding-inline: 4px }
-  .prices > div + div { margin-left: 10%; padding-left: 10% }
   #brands .copy { padding: 0 }
   #brands img { border-radius: 12px; height: auto }
   .options { font-size: 14px }

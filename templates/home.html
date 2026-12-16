@@ -36,14 +36,19 @@
         <h1>Tap. Scan.<br>Connect.</h1>
         <p>Digital profile + NFC card + wristband + dome sticker.</p>
         <p class="subtitle">Choose the BUTTN kit that fits your style.</p>
-        <div class="prices">
-          {% for name,price,items in kits %}
-          <div>{{ name }} Kit <strong>{{ price }}</strong><small>Introductory price</small></div>
-          {% endfor %}
-        </div>
         <div class="actions">{{ shop('Custom') }}{{ shop('Classic', true) }}</div>
       </div>
-      <img class="hero-photo" fetchpriority="high" src="/static/landing/hero.webp" alt="Classic and Custom BUTTN kits beside a digital profile">
+      <div class="kit-slider" role="group" aria-label="BUTTN kit photos">
+        <div class="kit-slides" aria-live="polite">
+          <img class="hero-red" fetchpriority="high" src="/static/landing/hero-red.webp" width="1672" height="941" alt="Black BUTTN kit with red Supreme QR artwork and matching digital profile">
+          <img class="hero-photo" aria-hidden="true" src="/static/landing/hero.webp" width="1672" height="941" alt="Classic and Custom BUTTN kits beside a digital profile">
+        </div>
+        <div class="kit-controls" hidden>
+          <button type="button" aria-label="Previous kit photo">‹</button>
+          <span>1 / 2</span>
+          <button type="button" aria-label="Next kit photo">›</button>
+        </div>
+      </div>
     </div>
   </section>
   <section class="wrap split story" id="profile">
@@ -90,6 +95,20 @@
   </section>
 </main>
 <script>
+  const slides = document.querySelectorAll('.kit-slides img');
+  const controls = document.querySelector('.kit-controls');
+  let current = 0;
+  controls.querySelectorAll('button').forEach((button, index) => {
+    button.addEventListener('click', () => {
+      slides[current].setAttribute('aria-hidden', 'true');
+      current = (current + (index ? 1 : -1) + slides.length) % slides.length;
+      slides[current].removeAttribute('aria-hidden');
+      controls.querySelector('span').textContent = (current + 1) + ' / ' + slides.length;
+    });
+  });
+  controls.hidden = false;
+
+
   const menu = document.querySelector('.menu');
   const nav = document.getElementById('main-nav');
   menu.hidden = false;
