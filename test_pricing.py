@@ -45,11 +45,9 @@ def test_homepage_kit_destinations_and_assets(monkeypatch):
         assert client.get(unquote(path)).status_code == 200, path
 
 
-def test_home_uses_campaign_files_when_present(monkeypatch):
+def test_home_uses_original_campaign_files(monkeypatch):
     monkeypatch.setattr(app, "engine", None)
-    photos = {slot: f"landing/{slot}.webp" for slot in ("hero", "profile", "streetwear", "kits")}
-    monkeypatch.setattr(app, "HOME_PHOTOS", photos)
     home = app.app.test_client().get("/").get_data(as_text=True)
     assert '/static/landing/black_button_logo.svg' in home
-    for path in photos.values():
+    for path in ("landing/hero.webp", "landing/profile.jpg", "landing/streetwear.webp", "landing/kits.webp"):
         assert f'src="/static/{path}"' in home

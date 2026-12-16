@@ -2573,22 +2573,13 @@ if (currentBgLabel) {{
 """
 
 
-# Prefer the original campaign photography when supplied with the deployment.
-HOME_PHOTOS = {
-    slot: f"landing/{slot}.{extension}"
-    for slot in ("hero", "profile", "streetwear", "kits")
-    for extension in ("jpg", "jpeg", "png", "webp")
-    if os.path.isfile(os.path.join(app.static_folder, "landing", f"{slot}.{extension}"))
-}
-
-
 @app.route("/pricing", defaults={"pricing": True})
 @app.route("/")
 def landing_page(pricing=False):
     if pricing:
         return render_template("pricing.html", signed_in=bool(g.account), icon=_link_icon_html)
 
-    return render_template("home.html", signed_in=bool(g.account), photos=HOME_PHOTOS)
+    return render_template("home.html", signed_in=bool(g.account))
 
 
 

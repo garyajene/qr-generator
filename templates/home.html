@@ -43,11 +43,11 @@
         </div>
         <div class="actions">{{ shop('Custom') }}{{ shop('Classic', true) }}</div>
       </div>
-      <img class="hero-photo{% if not photos.hero %} fallback{% endif %}" fetchpriority="high" src="{{ url_for('static',filename=photos.hero or 'BUTTN digital business card, NFC button and mobile profile.webp') }}" alt="BUTTN card and dome sticker next to a digital profile">
+      <img class="hero-photo" fetchpriority="high" src="/static/landing/hero.webp" alt="Classic and Custom BUTTN kits beside a digital profile">
     </div>
   </section>
   <section class="wrap split story" id="profile">
-    <img src="{{ url_for('static', filename=photos.profile or 'landing/Buttn_Digital_Busines_card.jpg') }}" alt="Sharing a mobile profile with a BUTTN card and phone">
+    <img src="/static/landing/profile.jpg" alt="Two women showing a BUTTN card and the profile it opens">
     <div class="copy">
       <h2>Your profile,<br>your way.</h2>
       <p>Share your contact info, social links, website, and more from one polished mobile profile.</p>
@@ -61,18 +61,11 @@
         <p>From pop-ups to networking to streetwear, BUTTN helps turn every introduction into a direct connection.</p>
         <a class="btn" href="/pricing#product-custom">Get Custom Kit</a>
       </div>
-      <img loading="lazy" src="{{ url_for('static', filename=photos.streetwear or 'landing/buttn_digital_business_card_nfc_writstband.png') }}" alt="Sharing a BUTTN card at a streetwear pop-up">
+      <img loading="lazy" src="/static/landing/streetwear.webp" alt="Three creators sharing a BUTTN card, phone sticker and wristband">
     </div>
   </section>
   <section class="wrap split" id="kits">
-    {% if photos.kits %}
-    <img class="kits-photo" loading="lazy" src="{{ url_for('static', filename=photos.kits) }}" alt="Classic and Custom kits with cards, wristbands and dome stickers">
-    {% else %}
-    <div class="comparison">
-      <img loading="lazy" src="{{ url_for('static',filename='landing/buttn digital business card set.jpg') }}" alt="Classic Kit">
-      <img loading="lazy" src="/static/landing/CUSTOM_BRANDED_QR_CODE_buttn.webp" alt="Custom Kit with branded QR artwork">
-    </div>
-    {% endif %}
+    <img class="kits-photo" loading="lazy" src="/static/landing/kits.webp" alt="Classic and Custom kits with cards, wristbands and dome stickers">
     <div class="copy">
       <h2>Choose your BUTTN kit.</h2>
       <div class="options">
