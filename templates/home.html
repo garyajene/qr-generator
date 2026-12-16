@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BUTTN | Tap. Scan. Connect.</title>
+  <meta name="description" content="Share your digital profile with a BUTTN NFC business card, wristband or dome sticker. Compare Classic and Custom kits.">
+  <link rel="stylesheet" href="{{ url_for('static', filename='home.css') }}">
+</head>
+<body>
+{% set account_url = '/account' if signed_in else '/register' %}
+{% set kits = [
+  ('Classic', '$39.99', ['Black NFC business card', 'Classic BUTTN QR sticker', 'Black NFC wristband', 'Classic BUTTN dome sticker', 'Digital profile included']),
+  ('Custom', '$49.99', ['Black NFC business card', 'Custom branded QR sticker', 'Custom branded dome sticker', 'Black NFC wristband', 'Digital profile included'])
+] %}
+{% macro shop(name, secondary=false) -%}
+<a class="btn{% if secondary %} outline{% endif %}" href="/pricing#product-{{ name|lower }}">Shop {{ name }}</a>
+{%- endmacro %}
+<header class="top-nav wrap">
+  <a class="brand" href="/" aria-label="BUTTN home"><img src="/static/landing/black_button_logo.svg" alt="BUTTN"></a>
+  <button type="button" class="menu" aria-expanded="false" aria-controls="main-nav" hidden>Menu</button>
+  <nav id="main-nav" aria-label="Main navigation">
+    <a href="#kits">Shop Kits</a>
+    <a href="#profile">How It Works</a>
+    <a href="#brands">For Brands</a>
+    <a href="/pricing">Products &amp; Pricing</a>
+    <a href="/generate">QR Generator</a>
+    {% if not signed_in %}<a href="/login">Log In</a>{% endif %}
+    <a class="nav-primary" href="{{ account_url }}">{{ 'My Account' if signed_in else 'Get Started' }}</a>
+  </nav>
+</header>
+<main>
+  <section class="hero tint">
+    <div class="wrap split">
+      <div class="copy">
+        <h1>Tap. Scan.<br>Connect.</h1>
+        <p>Digital profile + NFC card + wristband + dome sticker.</p>
+        <p class="subtitle">Choose the BUTTN kit that fits your style.</p>
+        <div class="prices">
+          {% for name,price,items in kits %}
+          <div>{{ name }} Kit <strong>{{ price }}</strong><small>Introductory price</small></div>
+          {% endfor %}
+        </div>
+        <div class="actions">{{ shop('Custom') }}{{ shop('Classic', true) }}</div>
+      </div>
+      <img class="hero-photo" fetchpriority="high" src="/static/landing/hero.webp" alt="Classic and Custom BUTTN kits beside a digital profile">
+    </div>
+  </section>
+  <section class="wrap split story" id="profile">
+    <img src="/static/landing/profile.jpg" alt="Two women showing a BUTTN card and the profile it opens">
+    <div class="copy">
+      <h2>Your profile,<br>your way.</h2>
+      <p>Share your contact info, social links, website, and more from one polished mobile profile.</p>
+      <a class="btn" href="/pricing#products">Buy Now</a>
+    </div>
+  </section>
+  <section id="brands">
+    <div class="wrap split">
+      <div class="copy">
+        <h2>Made for brands,<br>creators, and culture.</h2>
+        <p>From pop-ups to networking to streetwear, BUTTN helps turn every introduction into a direct connection.</p>
+        <a class="btn" href="/pricing#product-custom">Get Custom Kit</a>
+      </div>
+      <img loading="lazy" src="/static/landing/streetwear.webp" alt="Three creators sharing a BUTTN card, phone sticker and wristband">
+    </div>
+  </section>
+  <section class="wrap split" id="kits">
+    <img class="kits-photo" loading="lazy" src="/static/landing/kits.webp" alt="Classic and Custom kits with cards, wristbands and dome stickers">
+    <div class="copy">
+      <h2>Choose your BUTTN kit.</h2>
+      <div class="options">
+      {% for name,price,items in kits %}
+        <article>
+          <h3>{{ name }} Kit — {{ price }}</h3>
+          <small>Introductory price</small>
+          <ul>{% for item in items %}<li>{{ item }}</li>{% endfor %}</ul>
+          {{ shop(name, loop.last) }}
+        </article>
+      {% endfor %}
+      </div>
+    </div>
+  </section>
+  <section class="tint closing">
+    <h2>Make every connection count.</h2>
+    <p>Pick your BUTTN, set up your profile, and start sharing instantly.</p>
+    <a class="btn" href="{{ account_url }}">{{ 'My Account' if signed_in else 'Create Your BUTTN' }}</a>
+  </section>
+</main>
+<script>
+  const menu = document.querySelector('.menu');
+  const nav = document.getElementById('main-nav');
+  menu.hidden = false;
+  function setMenu(open) {
+    menu.setAttribute('aria-expanded', String(open));
+    menu.textContent = open ? 'Close' : 'Menu';
+  }
+  menu.addEventListener('click', () => setMenu(menu.getAttribute('aria-expanded') !== 'true'));
+  nav.addEventListener('click', () => setMenu(false));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+      setMenu(false);
+      menu.focus();
+    }
+  });
+</script>
+</body>
+</html>
