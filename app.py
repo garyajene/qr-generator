@@ -2934,8 +2934,12 @@ h1 {{
 """
 
 
+@app.route("/pricing", defaults={"pricing": True})
 @app.route("/")
-def landing_page():
+def landing_page(pricing=False):
+    if pricing:
+        return render_template("pricing.html", signed_in=bool(g.account), icon=_link_icon_html)
+
     return render_landing_page()
 
 
@@ -4799,7 +4803,7 @@ def _icon_select_html(name, selected_icon):
 
 
 RESERVED_BUTTN_URLS = {
-    "admin", "login", "signup", "support", "help",
+    "admin", "login", "signup", "support", "help", "pricing",
     "api", "settings", "dashboard", "owner-mfa", "owner-access", "generate", "generate-test", "db-status",
     "register", "logout", "account", "verify-email", "resend-verification",
     "forgot-password", "reset-password", "static", "stripe", "buttn"

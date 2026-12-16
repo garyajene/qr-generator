@@ -632,3 +632,14 @@ def test_large_qr_artwork_uses_bounded_setup_form(security_db):
     setup = client.post("/buttn/start/test", data=payload, content_type="multipart/form-data")
     assert setup.status_code == 200
     assert payload["art_data"].encode() in setup.data
+
+
+def test_pricing_navigation_for_existing_account(security_db):
+    client = buttn.app.test_client()
+    add_user(security_db, "pricing@example.com")
+    assert login(client, "pricing@example.com").location == "/account"
+    page = client.get("/pricing")
+    assert page.status_code == 200
+    assert b'href="/account"' in page.data
+    assert b'href="/register"' not in page.data
+    assert b'href="/login"' not in page.data
