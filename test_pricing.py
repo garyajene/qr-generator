@@ -43,7 +43,7 @@ def test_homepage_kit_destinations_and_assets(monkeypatch):
     assert home.count("Introductory price") == 2
     hero = home.split('<section class="hero tint">')[1].split('</section>')[0]
     assert "$" not in hero
-    assert hero.index("hero-red.webp") < hero.index("hero.webp")
+    assert hero.index("hero-red.jpg") < hero.index("hero.webp")
     for path in re.findall(r'(?:src|href)="(/static/[^"]+)"', home):
         assert client.get(unquote(path)).status_code == 200, path
 
